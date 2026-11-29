@@ -49,6 +49,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.2" date="2026-11-29">
+      <description>
+        <p>Version 1.2.2 Kernel Tuning, ZRAM &amp; Bluetooth LE HID Fix:</p>
+        <ul>
+          <li>Added Advanced Kernel Options for Tickless Timer Mode (NO_HZ_IDLE / NO_HZ_FULL / HZ_PERIODIC), CPU Preemption Model (Full / Lazy / Voluntary / None), Default I/O Scheduler (ADIOS / BFQ / Stock), and ZRAM Compressed Swap (Zstd / LZ4 / Disabled) with recommended defaults</li>
+          <li>Preserved CONFIG_UHID in both localmodconfig seed modules and safety baselines to fix Bluetooth Low Energy (HID-over-GATT) mice and keyboards</li>
+          <li>Fixed NO_HZ_IDLE configuration so NO_HZ_FULL is explicitly disabled when Idle Tickless mode is selected</li>
+          <li>Ensured ZRAM and compression backends are applied after localmodconfig so they are never stripped on host builds</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.1" date="2026-11-24">
       <description>
         <p>Version 1.2.1 Podman/Docker Container Build Fix &amp; Icon Refresh:</p>

@@ -11,7 +11,7 @@ from gi.repository import Gtk, Adw, GLib, Gdk, Gio, GObject
 
 from kernel_manager import KernelManager
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 
 
 class KernelUpdaterWindow(Adw.ApplicationWindow):
@@ -246,6 +246,55 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         ]))
         self.tick_rate_row.set_selected(0)
         self.advanced_expander.add_row(self.tick_rate_row)
+
+        self.tickless_row = Adw.ComboRow(
+            title="Tickless Timer Mode",
+            subtitle="NO_HZ_IDLE saves power on desktops/laptops; NO_HZ_FULL targets low-jitter HPC"
+        )
+        self.tickless_row.set_model(Gtk.StringList.new([
+            "Idle Tickless — NO_HZ_IDLE (Recommended)",
+            "Full Tickless — NO_HZ_FULL (Low-Jitter / HPC)",
+            "Periodic Timer — HZ_PERIODIC"
+        ]))
+        self.tickless_row.set_selected(0)
+        self.advanced_expander.add_row(self.tickless_row)
+
+        self.preempt_row = Adw.ComboRow(
+            title="CPU Preemption Model",
+            subtitle="Full Preempt maximizes desktop & gaming responsiveness"
+        )
+        self.preempt_row.set_model(Gtk.StringList.new([
+            "Full Preempt (Low-Latency Desktop, Recommended)",
+            "Lazy Preempt (Balanced Throughput / Latency)",
+            "Voluntary Preempt (Server / Throughput)",
+            "No Forced Preempt (Max Throughput)"
+        ]))
+        self.preempt_row.set_selected(0)
+        self.advanced_expander.add_row(self.preempt_row)
+
+        self.io_sched_row = Adw.ComboRow(
+            title="Default I/O Scheduler",
+            subtitle="ADIOS is CachyOS's low-latency block I/O scheduler"
+        )
+        self.io_sched_row.set_model(Gtk.StringList.new([
+            "ADIOS (CachyOS Default, Recommended)",
+            "BFQ (Interactive / Rotational Disks)",
+            "Kyber / mq-deadline (Stock)"
+        ]))
+        self.io_sched_row.set_selected(0)
+        self.advanced_expander.add_row(self.io_sched_row)
+
+        self.zram_row = Adw.ComboRow(
+            title="ZRAM Compressed Swap",
+            subtitle="Enables in-RAM compressed swap device (zram) with zstd or lz4"
+        )
+        self.zram_row.set_model(Gtk.StringList.new([
+            "Enabled — Zstd (Recommended)",
+            "Enabled — LZ4 (Fastest)",
+            "Disabled"
+        ]))
+        self.zram_row.set_selected(0)
+        self.advanced_expander.add_row(self.zram_row)
 
         cpu_count = os.cpu_count() or 4
         default_threads = max(1, cpu_count - 1)
@@ -973,6 +1022,18 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         tick_idx = self.tick_rate_row.get_selected()
         tick_rate = ['1000', '500', '300', '250'][tick_idx]
 
+        tickless_idx = self.tickless_row.get_selected()
+        tickless_mode = ['idle', 'full', 'periodic'][tickless_idx]
+
+        preempt_idx = self.preempt_row.get_selected()
+        preempt_mode = ['full', 'lazy', 'voluntary', 'none'][preempt_idx]
+
+        io_sched_idx = self.io_sched_row.get_selected()
+        io_scheduler = ['adios', 'bfq', 'stock'][io_sched_idx]
+
+        zram_idx = self.zram_row.get_selected()
+        zram_mode = ['zstd', 'lz4', 'disabled'][zram_idx]
+
         threads = int(self.threads_spin.get_value())
 
         output_dir = self.kernel_manager.get_output_kernel_dir(is_native=(cpu_arch == 'native'), version=ver)
@@ -988,7 +1049,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                 f"Build Environment: {mode_str}\n"
                 f"Drivers: {hw_str}\n"
                 f"CPU Architecture: {opt_str}\n"
-                f"Scheduler: {cpu_scheduler.upper()} | Tick Rate: {tick_rate} Hz | Threads: {threads}\n\n"
+                f"Scheduler: {cpu_scheduler.upper()} | Preempt: {preempt_mode.upper()} | Tick: {tick_rate} Hz ({tickless_mode})\n"
+                f"I/O Scheduler: {io_scheduler.upper()} | ZRAM: {zram_mode.upper()} | Threads: {threads}\n\n"
                 f"Output Directory:\n{output_dir}\n\n"
                 f"Auto-Install: {'Yes' if auto_install else 'No'} | Secure Boot MOK Sign: {'Yes' if sign_after_install else 'No'}"
             )
@@ -1010,7 +1072,9 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                         strip_debug_symbols=strip_debug_symbols, auto_install=auto_install,
                         sign_after_install=sign_after_install, cpu_arch=cpu_arch,
                         compiler_lto=compiler_lto, cpu_scheduler=cpu_scheduler,
-                        tick_rate=tick_rate, threads=threads, mok_password=mok_password
+                        tick_rate=tick_rate, tickless_mode=tickless_mode,
+                        preempt_mode=preempt_mode, io_scheduler=io_scheduler,
+                        zram_mode=zram_mode, threads=threads, mok_password=mok_password
                     )
 
                 if auto_install and sign_after_install:
@@ -1026,7 +1090,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
     def _start_kernel_build(
         self, ver, tag, dl_url, use_container, use_localmodconfig,
         strip_debug_symbols, auto_install, sign_after_install, cpu_arch,
-        compiler_lto, cpu_scheduler, tick_rate, threads, mok_password=""
+        compiler_lto, cpu_scheduler, tick_rate, tickless_mode,
+        preempt_mode, io_scheduler, zram_mode, threads, mok_password=""
     ):
         total_stages = 5 if auto_install else 4
         self._set_action_buttons_sensitive(False, include_aux=True)
@@ -1036,7 +1101,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.log("[*] Starting CachyOS Kernel Automated Build Pipeline...")
         self.log(f"    • Target Version: {ver} ({tag})")
         self.log(f"    • Build Mode: {'Container' if use_container else 'Native Host'}")
-        self.log(f"    • CPU Architecture: {cpu_arch} | Scheduler: {cpu_scheduler} | -j{threads}")
+        self.log(f"    • CPU Architecture: {cpu_arch} | Scheduler: {cpu_scheduler} | Preempt: {preempt_mode}")
+        self.log(f"    • Tick: {tick_rate} Hz ({tickless_mode}) | I/O: {io_scheduler} | ZRAM: {zram_mode} | -j{threads}")
         self.log(f"    • Output Directory: {target_output_dir}")
         self.log("=======================================================\n")
 
@@ -1068,7 +1134,11 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                     compiler_lto=compiler_lto,
                     cpu_arch=cpu_arch,
                     tick_rate=tick_rate,
-                    tickless=True,
+                    tickless=(tickless_mode != 'periodic'),
+                    tickless_mode=tickless_mode,
+                    preempt_mode=preempt_mode,
+                    io_scheduler=io_scheduler,
+                    zram_mode=zram_mode,
                     threads=threads
                 )
 

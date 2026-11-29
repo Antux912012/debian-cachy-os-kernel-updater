@@ -6,7 +6,7 @@ import re
 import glob
 import stat
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 
 class KernelManager:
     APP_VERSION = APP_VERSION
@@ -1088,6 +1088,10 @@ WORKDIR /workspace
         cpu_arch='generic',
         tick_rate='1000',
         tickless=True,
+        tickless_mode=None,
+        preempt_mode='full',
+        io_scheduler='adios',
+        zram_mode='zstd',
         threads=None
     ):
         """Prepares configuration and compiles the kernel into Debian packages."""
@@ -1204,15 +1208,39 @@ WORKDIR /workspace
         elif compiler_lto == 'clang_full':
             config_sanitize_cmd.extend(['--enable', 'LTO_CLANG', '--enable', 'LTO_CLANG_FULL', '--disable', 'LTO_NONE', '--disable', 'LTO_CLANG_THIN'])
 
-        # 4. Tick Rate & Preemption (Default: 1000 Hz + Full Tickless Idle)
+        # 4. Tick Rate, Tickless Mode & Preemption (Default: 1000 Hz + NO_HZ_IDLE + Full Preempt)
         hz_options = ('100', '250', '300', '500', '600', '750', '1000')
         if tick_rate in ('1000', '500', '300', '250'):
             for hz in hz_options:
                 config_sanitize_cmd.extend(['--enable' if hz == tick_rate else '--disable', f'HZ_{hz}'])
             config_sanitize_cmd.extend(['--set-val', 'HZ', tick_rate])
 
-        if tickless:
-            config_sanitize_cmd.extend(['--enable', 'NO_HZ_IDLE', '--enable', 'NO_HZ', '--enable', 'NO_HZ_COMMON', '--disable', 'HZ_PERIODIC'])
+        resolved_tickless = tickless_mode if tickless_mode is not None else ('idle' if tickless else 'periodic')
+        if resolved_tickless == 'idle':
+            config_sanitize_cmd.extend([
+                '--enable', 'NO_HZ_IDLE', '--enable', 'NO_HZ', '--enable', 'NO_HZ_COMMON',
+                '--disable', 'NO_HZ_FULL', '--disable', 'HZ_PERIODIC'
+            ])
+        elif resolved_tickless == 'full':
+            config_sanitize_cmd.extend([
+                '--enable', 'NO_HZ_FULL', '--enable', 'NO_HZ', '--enable', 'NO_HZ_COMMON',
+                '--disable', 'NO_HZ_IDLE', '--disable', 'HZ_PERIODIC'
+            ])
+        else:
+            config_sanitize_cmd.extend([
+                '--enable', 'HZ_PERIODIC', '--disable', 'NO_HZ_IDLE', '--disable', 'NO_HZ_FULL', '--disable', 'NO_HZ'
+            ])
+
+        preempt_map = {
+            'full': 'PREEMPT',
+            'lazy': 'PREEMPT_LAZY',
+            'voluntary': 'PREEMPT_VOLUNTARY',
+            'none': 'PREEMPT_NONE',
+        }
+        selected_preempt = preempt_map.get(preempt_mode, 'PREEMPT')
+        for sym in ('PREEMPT', 'PREEMPT_LAZY', 'PREEMPT_VOLUNTARY', 'PREEMPT_NONE', 'PREEMPT_RT'):
+            config_sanitize_cmd.extend(['--enable' if sym == selected_preempt else '--disable', sym])
+        config_sanitize_cmd.extend(['--enable', 'PREEMPT_DYNAMIC'])
 
         self._run_cmd(['bash'] + config_sanitize_cmd, cwd=kernel_dir, progress_callback=None, host_exec=False)
 
@@ -1304,9 +1332,10 @@ WORKDIR /workspace
                 'cmac', 'ccm', 'gcm', 'ctr', 'cbc', 'ecb', 'sha256', 'sha512', 'sha1',
                 'aes_generic', 'aesni_intel', 'crypto_user', 'af_alg', 'algif_hash', 'algif_skcipher', 'algif_aead', 'algif_rng',
                 'ecdh_generic', 'ecc', 'crc16', 'arc4', 'michael_mic',
-                # Core storage & input
+                # Core storage, input & ZRAM
                 'nvme', 'nvme_core', 'ahci', 'libahci', 'sd_mod', 'usb_storage', 'uas',
-                'hid', 'usbhid', 'hid_generic', 'ext4', 'btrfs', 'vfat', 'fat'
+                'hid', 'usbhid', 'hid_generic', 'uhid', 'ext4', 'btrfs', 'vfat', 'fat',
+                'zram', 'zsmalloc'
             ]
             existing_mods = set()
             for line in lsmod_raw.splitlines()[1:]:
@@ -1370,10 +1399,11 @@ WORKDIR /workspace
             ('enable', 'CONFIG_SATA_AHCI'),
             ('enable', 'CONFIG_USB_STORAGE'),
             ('module', 'CONFIG_USB_UAS'),
-            # Essential input
+            # Essential input (including UHID for BLE mice/keyboards)
             ('enable', 'CONFIG_HID'),
             ('enable', 'CONFIG_HID_GENERIC'),
             ('enable', 'CONFIG_USB_HID'),
+            ('enable', 'CONFIG_UHID'),
             ('enable', 'CONFIG_INPUT_EVDEV'),
 
             # RFKILL & Wireless Core
@@ -1535,10 +1565,46 @@ WORKDIR /workspace
 
         # Laptop / Chassis tuning
         if hw['is_laptop']:
+            safeties.append(('enable', 'CONFIG_CPU_FREQ_GOV_POWERSAVE'))
+
+        # ZRAM Compressed Swap (Default: enabled with zstd)
+        if zram_mode != 'disabled':
             safeties.extend([
-                ('enable', 'CONFIG_CPU_FREQ_GOV_POWERSAVE'),
-                ('enable', 'CONFIG_NO_HZ_IDLE'),
+                ('enable', 'CONFIG_ZSMALLOC'),
+                ('module', 'CONFIG_ZRAM'),
+                ('enable', 'CONFIG_ZRAM_WRITEBACK'),
+                ('enable', 'CONFIG_ZRAM_MEMORY_TRACKING'),
+                ('enable', 'CONFIG_ZRAM_BACKEND_ZSTD'),
+                ('enable', 'CONFIG_ZRAM_BACKEND_LZ4'),
+                ('enable', 'CONFIG_ZRAM_BACKEND_LZO'),
+                ('enable', 'CONFIG_ZSTD_COMPRESS'),
+                ('enable', 'CONFIG_ZSTD_DECOMPRESS'),
+                ('enable', 'CONFIG_LZ4_COMPRESS'),
+                ('enable', 'CONFIG_LZ4_DECOMPRESS'),
             ])
+            if zram_mode == 'lz4':
+                safeties.extend([
+                    ('enable', 'CONFIG_ZRAM_DEF_COMP_LZ4'),
+                    ('disable', 'CONFIG_ZRAM_DEF_COMP_ZSTD'),
+                    ('set-str', 'CONFIG_ZRAM_DEF_COMP', 'lz4'),
+                ])
+            else:
+                safeties.extend([
+                    ('enable', 'CONFIG_ZRAM_DEF_COMP_ZSTD'),
+                    ('disable', 'CONFIG_ZRAM_DEF_COMP_LZ4'),
+                    ('set-str', 'CONFIG_ZRAM_DEF_COMP', 'zstd'),
+                ])
+        else:
+            safeties.append(('disable', 'CONFIG_ZRAM'))
+
+        # Default Block I/O Scheduler (Default: ADIOS)
+        safeties.extend([
+            ('enable', 'CONFIG_MQ_IOSCHED_DEADLINE'),
+            ('enable', 'CONFIG_MQ_IOSCHED_KYBER'),
+            ('enable', 'CONFIG_IOSCHED_BFQ'),
+            ('enable', 'CONFIG_MQ_IOSCHED_ADIOS'),
+            ('enable' if io_scheduler == 'adios' else 'disable', 'CONFIG_MQ_IOSCHED_DEFAULT_ADIOS'),
+        ])
 
         # Manufacturer-specific ACPI modules
         mfg = hw['manufacturer'].lower()
