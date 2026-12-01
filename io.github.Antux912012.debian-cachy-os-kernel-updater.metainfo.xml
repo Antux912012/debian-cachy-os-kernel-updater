@@ -49,6 +49,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.3" date="2026-12-01">
+      <description>
+        <p>Version 1.2.3 CachyOS Scheduler Patching &amp; Full Kernel Tuning:</p>
+        <ul>
+          <li>Added automatic fetching and application of CachyOS scheduler and RT patches (BORE, Project C PDS/BMQ, and RT i915) with clean source-tree tracking</li>
+          <li>Added CPU Scheduler profiles: BORE + sched_ext (default), BORE, EEVDF + sched_ext, EEVDF, PDS, and BMQ, keeping DEBUG_INFO_BTF enabled when sched_ext is used</li>
+          <li>Added Advanced Options from linux-cachyos-deb: -O3/-O2/-Os compiler optimization, TCP BBRv3/BBR/CUBIC + FQ, Transparent Hugepages, Multi-Gen LRU (MGLRU), CPU frequency governor, NR_CPUS, NUMA, DAMON, PREEMPT_RT, and 750/600/100 Hz tick rates</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.2" date="2026-11-29">
       <description>
         <p>Version 1.2.2 Kernel Tuning, ZRAM &amp; Bluetooth LE HID Fix:</p>

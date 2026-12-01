@@ -11,7 +11,7 @@ from gi.repository import Gtk, Adw, GLib, Gdk, Gio, GObject
 
 from kernel_manager import KernelManager
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 
 
 class KernelUpdaterWindow(Adw.ApplicationWindow):
@@ -178,11 +178,15 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         self.scheduler_row = Adw.ComboRow(
             title="CPU Scheduler",
-            subtitle="BORE improves desktop responsiveness under heavy load"
+            subtitle="Applies official CachyOS scheduler patches (BORE, sched_ext, or Project C)"
         )
         self.scheduler_row.set_model(Gtk.StringList.new([
-            "BORE (Recommended for Desktop)",
-            "EEVDF (Standard Upstream)"
+            "BORE + sched_ext (CachyOS Default, Recommended)",
+            "BORE (Burst-Oriented Response Enhancer)",
+            "EEVDF + sched_ext (Upstream + BPF)",
+            "EEVDF (Standard Upstream)",
+            "PDS (Project C Skip-List)",
+            "BMQ (Project C BitMap Queue)"
         ]))
         self.scheduler_row.set_selected(0)
         step1_group.add(self.scheduler_row)
@@ -236,13 +240,16 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         self.tick_rate_row = Adw.ComboRow(
             title="Timer Tick Rate",
-            subtitle="Higher tick rates lower latency; 250 Hz maximizes battery life"
+            subtitle="Higher tick rates lower latency; 250/100 Hz maximize battery & throughput"
         )
         self.tick_rate_row.set_model(Gtk.StringList.new([
             "1000 Hz (Desktop / Gaming)",
+            "750 Hz",
+            "600 Hz",
             "500 Hz (Balanced)",
             "300 Hz",
-            "250 Hz (Power Saving)"
+            "250 Hz (Power Saving)",
+            "100 Hz (Server)"
         ]))
         self.tick_rate_row.set_selected(0)
         self.advanced_expander.add_row(self.tick_rate_row)
@@ -266,8 +273,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.preempt_row.set_model(Gtk.StringList.new([
             "Full Preempt (Low-Latency Desktop, Recommended)",
             "Lazy Preempt (Balanced Throughput / Latency)",
-            "Voluntary Preempt (Server / Throughput)",
-            "No Forced Preempt (Max Throughput)"
+            "Real-Time (PREEMPT_RT)"
         ]))
         self.preempt_row.set_selected(0)
         self.advanced_expander.add_row(self.preempt_row)
@@ -295,6 +301,97 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         ]))
         self.zram_row.set_selected(0)
         self.advanced_expander.add_row(self.zram_row)
+
+        self.cc_opt_row = Adw.ComboRow(
+            title="Compiler Optimization Level",
+            subtitle="-O3 maximizes kernel performance; -O2 is standard"
+        )
+        self.cc_opt_row.set_model(Gtk.StringList.new([
+            "-O3 Performance (Recommended)",
+            "-O2 Standard Performance",
+            "-Os Optimize for Size"
+        ]))
+        self.cc_opt_row.set_selected(0)
+        self.advanced_expander.add_row(self.cc_opt_row)
+
+        self.tcp_cong_row = Adw.ComboRow(
+            title="TCP Congestion Control",
+            subtitle="BBRv3 with Fair Queue (FQ) improves throughput and bufferbloat"
+        )
+        self.tcp_cong_row.set_model(Gtk.StringList.new([
+            "BBRv3 + FQ (Recommended)",
+            "BBRv1 + FQ",
+            "CUBIC (Standard)"
+        ]))
+        self.tcp_cong_row.set_selected(0)
+        self.advanced_expander.add_row(self.tcp_cong_row)
+
+        self.hugepages_row = Adw.ComboRow(
+            title="Transparent Hugepages",
+            subtitle="Always reduces TLB misses; Madvise limits memory overhead"
+        )
+        self.hugepages_row.set_model(Gtk.StringList.new([
+            "Always (Recommended)",
+            "Madvise",
+            "Never"
+        ]))
+        self.hugepages_row.set_selected(0)
+        self.advanced_expander.add_row(self.hugepages_row)
+
+        self.lru_row = Adw.ComboRow(
+            title="Multi-Gen LRU (MGLRU)",
+            subtitle="Improves page reclaim under memory pressure"
+        )
+        self.lru_row.set_model(Gtk.StringList.new([
+            "Standard (Recommended)",
+            "Enabled + Stats",
+            "Disabled"
+        ]))
+        self.lru_row.set_selected(0)
+        self.advanced_expander.add_row(self.lru_row)
+
+        self.cpu_gov_row = Adw.ComboRow(
+            title="Default CPU Frequency Governor",
+            subtitle="Schedutil scales dynamically; Performance locks higher clocks"
+        )
+        self.cpu_gov_row.set_model(Gtk.StringList.new([
+            "Schedutil (Recommended)",
+            "Performance"
+        ]))
+        self.cpu_gov_row.set_selected(0)
+        self.advanced_expander.add_row(self.cpu_gov_row)
+
+        self.nr_cpus_row = Adw.ComboRow(
+            title="Max CPU Count (NR_CPUS)",
+            subtitle="Auto sizes to 2× your threads (min 16) to save kernel memory"
+        )
+        self.nr_cpus_row.set_model(Gtk.StringList.new([
+            "Auto (Recommended)",
+            "64 CPUs",
+            "128 CPUs",
+            "320 CPUs",
+            "512 CPUs"
+        ]))
+        self.nr_cpus_row.set_selected(0)
+        self.advanced_expander.add_row(self.nr_cpus_row)
+
+        numa_row = Adw.ActionRow(
+            title="NUMA Support",
+            subtitle="Non-Uniform Memory Access support for multi-socket/chiplet systems"
+        )
+        self.numa_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
+        numa_row.add_suffix(self.numa_check)
+        numa_row.set_activatable_widget(self.numa_check)
+        self.advanced_expander.add_row(numa_row)
+
+        damon_row = Adw.ActionRow(
+            title="DAMON Memory Monitoring",
+            subtitle="Data Access Monitor for proactive memory reclamation"
+        )
+        self.damon_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
+        damon_row.add_suffix(self.damon_check)
+        damon_row.set_activatable_widget(self.damon_check)
+        self.advanced_expander.add_row(damon_row)
 
         cpu_count = os.cpu_count() or 4
         default_threads = max(1, cpu_count - 1)
@@ -1017,22 +1114,43 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         compiler_lto = ['gcc_none', 'clang_none', 'clang_thin', 'clang_full'][lto_idx]
 
         sched_idx = self.scheduler_row.get_selected()
-        cpu_scheduler = ['bore', 'eevdf'][sched_idx]
+        cpu_scheduler = ['bore-scx', 'bore', 'eevdf-scx', 'eevdf', 'pds', 'bmq'][sched_idx]
 
         tick_idx = self.tick_rate_row.get_selected()
-        tick_rate = ['1000', '500', '300', '250'][tick_idx]
+        tick_rate = ['1000', '750', '600', '500', '300', '250', '100'][tick_idx]
 
         tickless_idx = self.tickless_row.get_selected()
         tickless_mode = ['idle', 'full', 'periodic'][tickless_idx]
 
         preempt_idx = self.preempt_row.get_selected()
-        preempt_mode = ['full', 'lazy', 'voluntary', 'none'][preempt_idx]
+        preempt_mode = ['full', 'lazy', 'rt'][preempt_idx]
 
         io_sched_idx = self.io_sched_row.get_selected()
         io_scheduler = ['adios', 'bfq', 'stock'][io_sched_idx]
 
         zram_idx = self.zram_row.get_selected()
         zram_mode = ['zstd', 'lz4', 'disabled'][zram_idx]
+
+        cc_opt_idx = self.cc_opt_row.get_selected()
+        cc_optimization = ['o3', 'o2', 'os'][cc_opt_idx]
+
+        tcp_idx = self.tcp_cong_row.get_selected()
+        tcp_congestion = ['bbr3', 'bbr', 'cubic'][tcp_idx]
+
+        thp_idx = self.hugepages_row.get_selected()
+        hugepages = ['always', 'madvise', 'never'][thp_idx]
+
+        lru_idx = self.lru_row.get_selected()
+        lru_mode = ['standard', 'stats', 'disabled'][lru_idx]
+
+        gov_idx = self.cpu_gov_row.get_selected()
+        cpu_governor = ['schedutil', 'performance'][gov_idx]
+
+        nr_cpus_idx = self.nr_cpus_row.get_selected()
+        nr_cpus = ['auto', '64', '128', '320', '512'][nr_cpus_idx]
+
+        numa = self.numa_check.get_active()
+        damon = self.damon_check.get_active()
 
         threads = int(self.threads_spin.get_value())
 
@@ -1050,7 +1168,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                 f"Drivers: {hw_str}\n"
                 f"CPU Architecture: {opt_str}\n"
                 f"Scheduler: {cpu_scheduler.upper()} | Preempt: {preempt_mode.upper()} | Tick: {tick_rate} Hz ({tickless_mode})\n"
-                f"I/O Scheduler: {io_scheduler.upper()} | ZRAM: {zram_mode.upper()} | Threads: {threads}\n\n"
+                f"I/O: {io_scheduler.upper()} | ZRAM: {zram_mode.upper()} | TCP: {tcp_congestion.upper()} | -{cc_optimization.upper()}\n"
+                f"THP: {hugepages} | MGLRU: {lru_mode} | Gov: {cpu_governor} | Threads: {threads}\n\n"
                 f"Output Directory:\n{output_dir}\n\n"
                 f"Auto-Install: {'Yes' if auto_install else 'No'} | Secure Boot MOK Sign: {'Yes' if sign_after_install else 'No'}"
             )
@@ -1074,7 +1193,11 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                         compiler_lto=compiler_lto, cpu_scheduler=cpu_scheduler,
                         tick_rate=tick_rate, tickless_mode=tickless_mode,
                         preempt_mode=preempt_mode, io_scheduler=io_scheduler,
-                        zram_mode=zram_mode, threads=threads, mok_password=mok_password
+                        zram_mode=zram_mode, cc_optimization=cc_optimization,
+                        tcp_congestion=tcp_congestion, hugepages=hugepages,
+                        lru_mode=lru_mode, cpu_governor=cpu_governor,
+                        nr_cpus=nr_cpus, numa=numa, damon=damon,
+                        threads=threads, mok_password=mok_password
                     )
 
                 if auto_install and sign_after_install:
@@ -1091,7 +1214,9 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self, ver, tag, dl_url, use_container, use_localmodconfig,
         strip_debug_symbols, auto_install, sign_after_install, cpu_arch,
         compiler_lto, cpu_scheduler, tick_rate, tickless_mode,
-        preempt_mode, io_scheduler, zram_mode, threads, mok_password=""
+        preempt_mode, io_scheduler, zram_mode, cc_optimization,
+        tcp_congestion, hugepages, lru_mode, cpu_governor,
+        nr_cpus, numa, damon, threads, mok_password=""
     ):
         total_stages = 5 if auto_install else 4
         self._set_action_buttons_sensitive(False, include_aux=True)
@@ -1103,6 +1228,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.log(f"    • Build Mode: {'Container' if use_container else 'Native Host'}")
         self.log(f"    • CPU Architecture: {cpu_arch} | Scheduler: {cpu_scheduler} | Preempt: {preempt_mode}")
         self.log(f"    • Tick: {tick_rate} Hz ({tickless_mode}) | I/O: {io_scheduler} | ZRAM: {zram_mode} | -j{threads}")
+        self.log(f"    • Tuning: -{cc_optimization.upper()} | TCP: {tcp_congestion.upper()} | THP: {hugepages} | MGLRU: {lru_mode} | Gov: {cpu_governor}")
         self.log(f"    • Output Directory: {target_output_dir}")
         self.log("=======================================================\n")
 
@@ -1139,6 +1265,14 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                     preempt_mode=preempt_mode,
                     io_scheduler=io_scheduler,
                     zram_mode=zram_mode,
+                    cc_optimization=cc_optimization,
+                    nr_cpus=nr_cpus,
+                    hugepages=hugepages,
+                    lru_mode=lru_mode,
+                    tcp_congestion=tcp_congestion,
+                    cpu_governor=cpu_governor,
+                    numa=numa,
+                    damon=damon,
                     threads=threads
                 )
 

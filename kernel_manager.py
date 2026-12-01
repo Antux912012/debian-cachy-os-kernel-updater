@@ -4,9 +4,63 @@ import os
 import shutil
 import re
 import glob
+import json
 import stat
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
+
+# CPU scheduler profiles. The CachyOS/linux release tarballs ship the CachyOS base
+# patchset (sched_ext, ADIOS, BBR3, O3, HZ_600/750, PREEMPT_RT, ...) but NOT the BORE
+# or Project C (PDS/BMQ) schedulers, which CachyOS publishes separately in
+# https://github.com/CachyOS/kernel-patches/<major.minor>/sched/.
+# 'needs_btf': sched_ext depends on DEBUG_INFO_BTF (BPF type information).
+SCHEDULER_PROFILES = {
+    'bore-scx': {
+        'label': 'BORE + sched_ext',
+        'patches': ['sched/0001-bore-cachy.patch'],
+        'enable': ['SCHED_BORE', 'SCHED_CLASS_EXT'],
+        'disable': ['SCHED_ALT'],
+        'needs_btf': True,
+    },
+    'bore': {
+        'label': 'BORE',
+        'patches': ['sched/0001-bore-cachy.patch'],
+        'enable': ['SCHED_BORE'],
+        'disable': ['SCHED_CLASS_EXT', 'SCHED_ALT'],
+        'needs_btf': False,
+    },
+    'eevdf-scx': {
+        'label': 'EEVDF + sched_ext',
+        'patches': [],
+        'enable': ['SCHED_CLASS_EXT'],
+        'disable': [],
+        'needs_btf': True,
+    },
+    'eevdf': {
+        'label': 'EEVDF',
+        'patches': [],
+        'enable': [],
+        'disable': ['SCHED_CLASS_EXT'],
+        'needs_btf': False,
+    },
+    'pds': {
+        'label': 'PDS (Project C)',
+        'patches': ['sched/0001-prjc-cachy.patch'],
+        'enable': ['SCHED_ALT', 'SCHED_PDS'],
+        'disable': ['SCHED_BMQ', 'SCHED_CLASS_EXT'],
+        'needs_btf': False,
+    },
+    'bmq': {
+        'label': 'BMQ (Project C)',
+        'patches': ['sched/0001-prjc-cachy.patch'],
+        'enable': ['SCHED_ALT', 'SCHED_BMQ'],
+        'disable': ['SCHED_PDS', 'SCHED_CLASS_EXT'],
+        'needs_btf': False,
+    },
+}
+DEFAULT_SCHEDULER = 'bore-scx'
+RT_PATCHES = ['misc/0001-rt-i915.patch']
+SUPPORTED_TICK_RATES = ('100', '250', '300', '500', '600', '750', '1000')
 
 class KernelManager:
     APP_VERSION = APP_VERSION
@@ -14,6 +68,7 @@ class KernelManager:
         self.releases_api = "https://api.github.com/repos/CachyOS/linux/releases?per_page=30"
         self.pkgbuild_raw = "https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos/PKGBUILD"
         self.cachy_config_raw = "https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos/config"
+        self.kernel_patches_raw = "https://raw.githubusercontent.com/CachyOS/kernel-patches/master"
         self._flatpak_spawn_available = None
 
         real_home = os.path.expanduser("~")
@@ -1074,6 +1129,105 @@ WORKDIR /workspace
 
         return extracted_dir
 
+    @staticmethod
+    def _kernel_series(kernel_dir):
+        """Returns 'MAJOR.MINOR' (e.g. '7.3') parsed from the kernel Makefile."""
+        version = patchlevel = None
+        with open(os.path.join(kernel_dir, "Makefile"), "r", encoding="utf-8", errors="replace") as mf:
+            for line in mf:
+                if line.startswith("VERSION ="):
+                    version = line.split("=", 1)[1].strip()
+                elif line.startswith("PATCHLEVEL ="):
+                    patchlevel = line.split("=", 1)[1].strip()
+                if version and patchlevel:
+                    break
+        if not (version and patchlevel):
+            raise Exception(f"Unable to determine kernel version from {kernel_dir}/Makefile")
+        return f"{version}.{patchlevel}"
+
+    def prepare_kernel_patches(self, kernel_dir, cpu_scheduler=DEFAULT_SCHEDULER, preempt_mode='full', progress_callback=None):
+        """Applies the CachyOS scheduler/RT patches required by the selected profile.
+
+        The applied patch set is recorded in a marker file inside the source tree. When
+        the requested set differs from the recorded one (or a previous run was
+        interrupted), the pristine tree is re-extracted from the cached tarball first,
+        so switching e.g. BORE -> EEVDF never leaves stale patches behind.
+        """
+        profile = SCHEDULER_PROFILES.get(cpu_scheduler, SCHEDULER_PROFILES[DEFAULT_SCHEDULER])
+        wanted = list(profile['patches'])
+        if preempt_mode == 'rt':
+            wanted += RT_PATCHES
+
+        marker = os.path.join(kernel_dir, ".cachy-updater-patches.json")
+        recorded = None
+        if os.path.isfile(marker):
+            try:
+                with open(marker, "r", encoding="utf-8") as mf:
+                    recorded = json.load(mf)
+            except Exception:
+                recorded = {"patches": ["<unreadable>"], "complete": False}
+
+        if recorded is None and not wanted:
+            return kernel_dir
+        if recorded and recorded.get("complete") and recorded.get("patches") == wanted:
+            if progress_callback and wanted:
+                progress_callback(f"[✓] CachyOS patches already applied: {', '.join(os.path.basename(p) for p in wanted)}")
+            return kernel_dir
+
+        if recorded is not None:
+            archive = os.path.join(self.download_dir, os.path.basename(os.path.normpath(kernel_dir)) + ".tar.gz")
+            if not os.path.isfile(archive):
+                raise Exception(
+                    f"The kernel source in {kernel_dir} carries a different patch set and the original "
+                    f"archive {archive} is missing. Delete {kernel_dir} and start the build again."
+                )
+            if progress_callback:
+                progress_callback("[*] Patch selection changed: restoring pristine CachyOS source tree...")
+            shutil.rmtree(kernel_dir, ignore_errors=True)
+            self._run_cmd(['tar', '-xf', archive], cwd=self.download_dir, progress_callback=None, host_exec=False)
+            if not os.path.isfile(os.path.join(kernel_dir, "Makefile")):
+                raise Exception(f"Re-extracting {archive} did not recreate {kernel_dir}.")
+
+        if not wanted:
+            return kernel_dir
+
+        series = self._kernel_series(kernel_dir)
+        patch_cache = os.path.join(self.download_dir, "patches", series)
+        os.makedirs(patch_cache, exist_ok=True)
+
+        with open(marker, "w", encoding="utf-8") as mf:
+            json.dump({"patches": wanted, "complete": False}, mf)
+
+        for rel in wanted:
+            local = os.path.join(patch_cache, os.path.basename(rel))
+            if not os.path.isfile(local) or os.path.getsize(local) == 0:
+                url = f"{self.kernel_patches_raw}/{series}/{rel}"
+                if progress_callback:
+                    progress_callback(f"[*] Downloading CachyOS patch {url}")
+                resp = requests.get(url, headers={'User-Agent': 'Debian-CachyOS-Kernel-Updater'}, timeout=30)
+                if resp.status_code == 404:
+                    raise Exception(
+                        f"CachyOS has not published '{rel}' for kernel {series} yet "
+                        f"({url}). Choose another CPU scheduler / preemption model, or pick an older kernel series."
+                    )
+                resp.raise_for_status()
+                with open(local + ".part", "wb") as pf:
+                    pf.write(resp.content)
+                os.replace(local + ".part", local)
+
+            if progress_callback:
+                progress_callback(f"[*] Applying {os.path.basename(rel)}...")
+            self._run_cmd(
+                ['patch', '-p1', '-N', '--no-backup-if-mismatch', '-i', local],
+                cwd=kernel_dir, progress_callback=progress_callback
+            )
+
+        with open(marker, "w", encoding="utf-8") as mf:
+            json.dump({"patches": wanted, "complete": True}, mf)
+        if progress_callback:
+            progress_callback(f"[✓] Applied CachyOS patches for {profile['label']}{' + PREEMPT_RT' if preempt_mode == 'rt' else ''}")
+        return kernel_dir
+
     def compile_kernel(
         self,
         kernel_dir,
@@ -1083,7 +1237,7 @@ WORKDIR /workspace
         optimize_for_system=None,
         use_localmodconfig=True,
         strip_debug_symbols=True,
-        cpu_scheduler='bore',
+        cpu_scheduler=DEFAULT_SCHEDULER,
         compiler_lto='gcc_none',
         cpu_arch='generic',
         tick_rate='1000',
@@ -1092,6 +1246,14 @@ WORKDIR /workspace
         preempt_mode='full',
         io_scheduler='adios',
         zram_mode='zstd',
+        cc_optimization='o3',
+        nr_cpus='auto',
+        hugepages='always',
+        lru_mode='standard',
+        tcp_congestion='bbr3',
+        cpu_governor='schedutil',
+        numa=True,
+        damon=True,
         threads=None
     ):
         """Prepares configuration and compiles the kernel into Debian packages."""
@@ -1103,6 +1265,26 @@ WORKDIR /workspace
             pass
 
         is_native = (cpu_arch == 'native')
+
+        # Normalize legacy option values from older UI/CLI versions
+        if cpu_scheduler not in SCHEDULER_PROFILES:
+            if progress_callback:
+                progress_callback(f"[i] Unknown CPU scheduler '{cpu_scheduler}'; using {SCHEDULER_PROFILES[DEFAULT_SCHEDULER]['label']}.")
+            cpu_scheduler = DEFAULT_SCHEDULER
+        if preempt_mode in ('voluntary', 'none'):
+            # x86 selects ARCH_HAS_PREEMPT_LAZY, which hides PREEMPT_VOLUNTARY and PREEMPT_NONE
+            if progress_callback:
+                progress_callback(f"[i] Preemption '{preempt_mode}' is unavailable on x86 since Linux 6.13; using Lazy preemption.")
+            preempt_mode = 'lazy'
+        sched_profile = SCHEDULER_PROFILES[cpu_scheduler]
+
+        # Apply scheduler / RT patches (BORE, Project C, RT i915) on a pristine tree
+        if stage_callback:
+            stage_callback(3, f"Applying CachyOS patches ({sched_profile['label']})...")
+        kernel_dir = self.prepare_kernel_patches(
+            kernel_dir, cpu_scheduler=cpu_scheduler, preempt_mode=preempt_mode,
+            progress_callback=progress_callback
+        )
 
         if stage_callback:
             stage_callback(3, "Sanitizing configuration for Debian stability...")
@@ -1139,7 +1321,8 @@ WORKDIR /workspace
             if os.path.exists(config_src):
                 shutil.copy(config_src, config_dst)
             else:
-                resp = self._http_get(self.cachy_config_raw, timeout=20)
+                resp = requests.get(self.cachy_config_raw, headers={'User-Agent': 'Debian-CachyOS-Kernel-Updater'}, timeout=20)
+                resp.raise_for_status()
                 with open(config_dst, "wb") as f:
                     f.write(resp.content)
 
@@ -1175,7 +1358,7 @@ WORKDIR /workspace
             '--disable', 'KVM_INTEL_TDX',
         ]
 
-        if strip_debug_symbols:
+        if strip_debug_symbols and not sched_profile['needs_btf']:
             config_sanitize_cmd.extend([
                 '--enable', 'DEBUG_INFO_NONE',
                 '--disable', 'DEBUG_INFO',
@@ -1186,18 +1369,30 @@ WORKDIR /workspace
                 '--disable', 'DEBUG_INFO_DWARF5',
                 '--disable', 'DEBUG_INFO_SPLIT',
             ])
+        elif strip_debug_symbols and sched_profile['needs_btf']:
+            # sched_ext requires DEBUG_INFO_BTF; keep BTF enabled while skipping -dbg packaging via build profile
+            if progress_callback:
+                progress_callback("[i] Enabling DEBUG_INFO_BTF for sched_ext (skipping -dbg package via build profile).")
+            config_sanitize_cmd.extend([
+                '--disable', 'DEBUG_INFO_NONE',
+                '--enable', 'DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT',
+                '--enable', 'DEBUG_INFO_BTF',
+                '--enable', 'DEBUG_INFO_BTF_MODULES',
+                '--disable', 'DEBUG_INFO_SPLIT',
+            ])
         else:
             config_sanitize_cmd.extend([
                 '--disable', 'DEBUG_INFO_NONE',
                 '--enable', 'DEBUG_INFO_DWARF5',
                 '--enable', 'DEBUG_INFO_BTF',
+                '--enable', 'DEBUG_INFO_BTF_MODULES',
             ])
 
-        # 2. CPU Scheduler Configuration (Default: BORE)
-        if cpu_scheduler == 'bore':
-            config_sanitize_cmd.extend(['--enable', 'CONFIG_SCHED_BORE'])
-        else:
-            config_sanitize_cmd.extend(['--disable', 'CONFIG_SCHED_BORE'])
+        # 2. CPU Scheduler Configuration (BORE, sched_ext, EEVDF, PDS, BMQ)
+        for sym in sched_profile['enable']:
+            config_sanitize_cmd.extend(['--enable', sym])
+        for sym in sched_profile['disable']:
+            config_sanitize_cmd.extend(['--disable', sym])
 
         # 3. Compiler & LTO Selection
         use_llvm = compiler_lto.startswith('clang')
@@ -1208,12 +1403,11 @@ WORKDIR /workspace
         elif compiler_lto == 'clang_full':
             config_sanitize_cmd.extend(['--enable', 'LTO_CLANG', '--enable', 'LTO_CLANG_FULL', '--disable', 'LTO_NONE', '--disable', 'LTO_CLANG_THIN'])
 
-        # 4. Tick Rate, Tickless Mode & Preemption (Default: 1000 Hz + NO_HZ_IDLE + Full Preempt)
-        hz_options = ('100', '250', '300', '500', '600', '750', '1000')
-        if tick_rate in ('1000', '500', '300', '250'):
-            for hz in hz_options:
-                config_sanitize_cmd.extend(['--enable' if hz == tick_rate else '--disable', f'HZ_{hz}'])
-            config_sanitize_cmd.extend(['--set-val', 'HZ', tick_rate])
+        # 4. Tick Rate, Tickless Mode & Preemption
+        if str(tick_rate) in SUPPORTED_TICK_RATES:
+            for hz in SUPPORTED_TICK_RATES:
+                config_sanitize_cmd.extend(['--enable' if hz == str(tick_rate) else '--disable', f'HZ_{hz}'])
+            config_sanitize_cmd.extend(['--set-val', 'HZ', str(tick_rate)])
 
         resolved_tickless = tickless_mode if tickless_mode is not None else ('idle' if tickless else 'periodic')
         if resolved_tickless == 'idle':
@@ -1224,6 +1418,7 @@ WORKDIR /workspace
         elif resolved_tickless == 'full':
             config_sanitize_cmd.extend([
                 '--enable', 'NO_HZ_FULL', '--enable', 'NO_HZ', '--enable', 'NO_HZ_COMMON',
+                '--enable', 'CONTEXT_TRACKING', '--disable', 'CONTEXT_TRACKING_USER_FORCE',
                 '--disable', 'NO_HZ_IDLE', '--disable', 'HZ_PERIODIC'
             ])
         else:
@@ -1231,16 +1426,24 @@ WORKDIR /workspace
                 '--enable', 'HZ_PERIODIC', '--disable', 'NO_HZ_IDLE', '--disable', 'NO_HZ_FULL', '--disable', 'NO_HZ'
             ])
 
-        preempt_map = {
-            'full': 'PREEMPT',
-            'lazy': 'PREEMPT_LAZY',
-            'voluntary': 'PREEMPT_VOLUNTARY',
-            'none': 'PREEMPT_NONE',
-        }
-        selected_preempt = preempt_map.get(preempt_mode, 'PREEMPT')
-        for sym in ('PREEMPT', 'PREEMPT_LAZY', 'PREEMPT_VOLUNTARY', 'PREEMPT_NONE', 'PREEMPT_RT'):
-            config_sanitize_cmd.extend(['--enable' if sym == selected_preempt else '--disable', sym])
-        config_sanitize_cmd.extend(['--enable', 'PREEMPT_DYNAMIC'])
+        if preempt_mode == 'rt':
+            config_sanitize_cmd.extend([
+                '--enable', 'PREEMPT_RT', '--enable', 'PREEMPT_COUNT', '--enable', 'PREEMPTION',
+                '--disable', 'PREEMPT', '--disable', 'PREEMPT_LAZY',
+                '--disable', 'PREEMPT_VOLUNTARY', '--disable', 'PREEMPT_NONE',
+                '--disable', 'PREEMPT_DYNAMIC', '--disable', 'PREEMPT_BUILD',
+            ])
+        else:
+            preempt_map = {
+                'full': 'PREEMPT',
+                'lazy': 'PREEMPT_LAZY',
+                'voluntary': 'PREEMPT_VOLUNTARY',
+                'none': 'PREEMPT_NONE',
+            }
+            selected_preempt = preempt_map.get(preempt_mode, 'PREEMPT')
+            for sym in ('PREEMPT', 'PREEMPT_LAZY', 'PREEMPT_VOLUNTARY', 'PREEMPT_NONE', 'PREEMPT_RT'):
+                config_sanitize_cmd.extend(['--enable' if sym == selected_preempt else '--disable', sym])
+            config_sanitize_cmd.extend(['--enable', 'PREEMPT_DYNAMIC'])
 
         self._run_cmd(['bash'] + config_sanitize_cmd, cwd=kernel_dir, progress_callback=None, host_exec=False)
 
@@ -1268,8 +1471,10 @@ WORKDIR /workspace
                 "-e", "KBUILD_BUILD_USER=cachyos",
                 "-e", "KBUILD_BUILD_HOST=debian",
                 "-e", "DPKG_FLAGS=-d -uc -us",
-                self.container_image_tag
             ]
+            if strip_debug_symbols and sched_profile['needs_btf']:
+                container_prefix += ["-e", "DEB_BUILD_PROFILES=pkg.linux-upstream.nokerneldbg"]
+            container_prefix.append(self.container_image_tag)
 
         hw = self.detect_hardware()
 
@@ -1606,6 +1811,100 @@ WORKDIR /workspace
             ('enable' if io_scheduler == 'adios' else 'disable', 'CONFIG_MQ_IOSCHED_DEFAULT_ADIOS'),
         ])
 
+        # Compiler Optimization Level (-O3 / -O2 / -Os)
+        cc_opt_map = {
+            'o3': 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3',
+            'o2': 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE',
+            'os': 'CONFIG_CC_OPTIMIZE_FOR_SIZE',
+        }
+        selected_cc_opt = cc_opt_map.get(cc_optimization, 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3')
+        for sym in cc_opt_map.values():
+            safeties.append(('enable' if sym == selected_cc_opt else 'disable', sym))
+
+        # TCP Congestion Control & Fair Queueing (Default: BBR3 + FQ)
+        if tcp_congestion == 'bbr3':
+            safeties.extend([
+                ('enable', 'CONFIG_TCP_CONG_ADVANCED'),
+                ('enable', 'CONFIG_TCP_CONG_BBR3'),
+                ('enable', 'CONFIG_DEFAULT_BBR3'),
+                ('disable', 'CONFIG_DEFAULT_BBR'),
+                ('disable', 'CONFIG_DEFAULT_CUBIC'),
+                ('enable', 'CONFIG_NET_SCH_FQ'),
+                ('enable', 'CONFIG_NET_SCH_DEFAULT'),
+                ('enable', 'CONFIG_DEFAULT_FQ'),
+            ])
+        elif tcp_congestion == 'bbr':
+            safeties.extend([
+                ('enable', 'CONFIG_TCP_CONG_ADVANCED'),
+                ('enable', 'CONFIG_TCP_CONG_BBR'),
+                ('enable', 'CONFIG_DEFAULT_BBR'),
+                ('disable', 'CONFIG_DEFAULT_BBR3'),
+                ('disable', 'CONFIG_DEFAULT_CUBIC'),
+                ('enable', 'CONFIG_NET_SCH_FQ'),
+                ('enable', 'CONFIG_NET_SCH_DEFAULT'),
+                ('enable', 'CONFIG_DEFAULT_FQ'),
+            ])
+        else:
+            safeties.extend([
+                ('enable', 'CONFIG_DEFAULT_CUBIC'),
+                ('disable', 'CONFIG_DEFAULT_BBR'),
+                ('disable', 'CONFIG_DEFAULT_BBR3'),
+            ])
+
+        # Transparent Hugepages (always / madvise / never)
+        thp_map = {
+            'always': 'CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS',
+            'madvise': 'CONFIG_TRANSPARENT_HUGEPAGE_MADVISE',
+            'never': 'CONFIG_TRANSPARENT_HUGEPAGE_NEVER',
+        }
+        selected_thp = thp_map.get(hugepages, 'CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS')
+        safeties.append(('enable', 'CONFIG_TRANSPARENT_HUGEPAGE'))
+        for sym in thp_map.values():
+            safeties.append(('enable' if sym == selected_thp else 'disable', sym))
+
+        # Multi-Gen LRU (MGLRU)
+        if lru_mode == 'standard':
+            safeties.extend([
+                ('enable', 'CONFIG_LRU_GEN'),
+                ('enable', 'CONFIG_LRU_GEN_ENABLED'),
+                ('disable', 'CONFIG_LRU_GEN_STATS'),
+            ])
+        elif lru_mode == 'stats':
+            safeties.extend([
+                ('enable', 'CONFIG_LRU_GEN'),
+                ('enable', 'CONFIG_LRU_GEN_ENABLED'),
+                ('enable', 'CONFIG_LRU_GEN_STATS'),
+            ])
+        else:
+            safeties.append(('disable', 'CONFIG_LRU_GEN'))
+
+        # Default CPU Frequency Governor
+        if cpu_governor == 'performance':
+            safeties.extend([
+                ('enable', 'CONFIG_CPU_FREQ_GOV_PERFORMANCE'),
+                ('enable', 'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE'),
+                ('disable', 'CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL'),
+            ])
+        else:
+            safeties.extend([
+                ('enable', 'CONFIG_CPU_FREQ_GOV_SCHEDUTIL'),
+                ('enable', 'CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL'),
+                ('disable', 'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE'),
+            ])
+
+        # NUMA & DAMON memory monitoring
+        safeties.append(('enable' if numa else 'disable', 'CONFIG_NUMA'))
+        if damon:
+            safeties.extend([
+                ('enable', 'CONFIG_DAMON'),
+                ('enable', 'CONFIG_DAMON_VADDR'),
+                ('enable', 'CONFIG_DAMON_PADDR'),
+                ('enable', 'CONFIG_DAMON_SYSFS'),
+                ('enable', 'CONFIG_DAMON_RECLAIM'),
+            ])
+        else:
+            safeties.append(('disable', 'CONFIG_DAMON'))
+
         # Manufacturer-specific ACPI modules
         mfg = hw['manufacturer'].lower()
         if 'lenovo' in mfg or 'thinkpad' in hw['product_name'].lower():
@@ -1624,9 +1923,17 @@ WORKDIR /workspace
                 action, opt, val = item
                 batched_safety_cmd.extend([f'--{action}', opt, str(val)])
 
-        if use_localmodconfig:
-            nr_cpus = max(16, min(128, hw['threads'] * 2))
-            batched_safety_cmd.extend(['--set-val', 'CONFIG_NR_CPUS', str(nr_cpus)])
+        if nr_cpus != 'auto':
+            try:
+                nr_val = max(2, min(8192, int(nr_cpus)))
+                if nr_val <= 512:
+                    batched_safety_cmd.extend(['--disable', 'CONFIG_MAXSMP'])
+                batched_safety_cmd.extend(['--set-val', 'CONFIG_NR_CPUS', str(nr_val)])
+            except (TypeError, ValueError):
+                pass
+        elif use_localmodconfig:
+            auto_cpus = max(16, min(128, hw['threads'] * 2))
+            batched_safety_cmd.extend(['--disable', 'CONFIG_MAXSMP', '--set-val', 'CONFIG_NR_CPUS', str(auto_cpus)])
 
         self._run_cmd(batched_safety_cmd, cwd=kernel_dir, progress_callback=None, host_exec=False)
 
@@ -1701,6 +2008,8 @@ WORKDIR /workspace
             'KBUILD_BUILD_HOST': 'debian',
             'DPKG_FLAGS': '-d -uc -us',
         }
+        if strip_debug_symbols and sched_profile['needs_btf']:
+            packaging_env['DEB_BUILD_PROFILES'] = 'pkg.linux-upstream.nokerneldbg'
 
         # Default thread count: max(1, os.cpu_count() - 1)
         build_threads = int(threads) if threads else max(1, (os.cpu_count() or 4) - 1)
