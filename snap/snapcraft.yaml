@@ -1,0 +1,68 @@
+name: cachy-deb-updater
+base: core26
+adopt-info: cachy-kernel-updater
+grade: stable
+confinement: strict
+icon: assets/logo_512.png
+contact: https://github.com/Antux912012/debian-cachy-os-kernel-updater/issues
+issues: https://github.com/Antux912012/debian-cachy-os-kernel-updater/issues
+source-code: https://github.com/Antux912012/debian-cachy-os-kernel-updater
+
+platforms:
+  amd64:
+
+apps:
+  cachy-deb-updater:
+    command: usr/bin/cachy-kernel-updater
+    common-id: io.github.Antux912012.debian-cachy-os-kernel-updater
+    desktop: usr/share/applications/io.github.Antux912012.debian-cachy-os-kernel-updater.desktop
+    extensions: [gnome]
+    plugs:
+      - home
+      - network
+      - system-observe
+      - hardware-observe
+      - mount-observe
+
+parts:
+  cachy-kernel-updater:
+    plugin: nil
+    source: .
+    stage-packages:
+      - python3
+      - python3-gi
+      - python3-requests
+    override-build: |
+      install -d "$CRAFT_PART_INSTALL/usr/share/cachy-kernel-updater"
+      install -m 644 main.py kernel_manager.py Containerfile "$CRAFT_PART_INSTALL/usr/share/cachy-kernel-updater/"
+      install -m 755 sign-kernel.sh "$CRAFT_PART_INSTALL/usr/share/cachy-kernel-updater/"
+      cp -r assets "$CRAFT_PART_INSTALL/usr/share/cachy-kernel-updater/"
+
+      install -d "$CRAFT_PART_INSTALL/usr/bin"
+      cat << 'EOF' > "$CRAFT_PART_INSTALL/usr/bin/cachy-kernel-updater"
+      #!/usr/bin/env bash
+      APP_DIR="${SNAP:-/usr}/usr/share/cachy-kernel-updater"
+      if [ ! -d "$APP_DIR" ]; then
+        APP_DIR="/usr/share/cachy-kernel-updater"
+      fi
+      exec python3 "$APP_DIR/main.py" "$@"
+      EOF
+      chmod 755 "$CRAFT_PART_INSTALL/usr/bin/cachy-kernel-updater"
+
+      install -D -m 644 io.github.Antux912012.debian-cachy-os-kernel-updater.desktop \
+        "$CRAFT_PART_INSTALL/usr/share/applications/io.github.Antux912012.debian-cachy-os-kernel-updater.desktop"
+      install -D -m 644 io.github.Antux912012.debian-cachy-os-kernel-updater.metainfo.xml \
+        "$CRAFT_PART_INSTALL/usr/share/metainfo/io.github.Antux912012.debian-cachy-os-kernel-updater.metainfo.xml"
+
+      install -D -m 644 assets/io.github.Antux912012.debian-cachy-os-kernel-updater.svg \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/io.github.Antux912012.debian-cachy-os-kernel-updater.svg"
+      install -D -m 644 assets/logo_48.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/48x48/apps/io.github.Antux912012.debian-cachy-os-kernel-updater.png"
+      install -D -m 644 assets/logo_128.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/128x128/apps/io.github.Antux912012.debian-cachy-os-kernel-updater.png"
+      install -D -m 644 assets/logo_256.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/256x256/apps/io.github.Antux912012.debian-cachy-os-kernel-updater.png"
+      install -D -m 644 assets/logo_512.png \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/512x512/apps/io.github.Antux912012.debian-cachy-os-kernel-updater.png"
+    parse-info:
+      - usr/share/metainfo/io.github.Antux912012.debian-cachy-os-kernel-updater.metainfo.xml

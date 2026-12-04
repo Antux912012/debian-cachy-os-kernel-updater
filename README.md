@@ -151,6 +151,35 @@ cd packaging/aur && makepkg -si
 
 ---
 
+### Method 2c: Snap Package (`snapcraft.io`) & Snap Store Publishing Policy
+
+Install from the Snap Store (`strict` confinement, `core26` + `gnome` extension):
+```bash
+sudo snap install cachy-deb-updater
+```
+
+If privileged read-only telemetry interfaces are not yet auto-connected:
+```bash
+sudo snap connect cachy-deb-updater:system-observe
+sudo snap connect cachy-deb-updater:hardware-observe
+sudo snap connect cachy-deb-updater:mount-observe
+```
+
+Build the `.snap` package locally in an Ubuntu Podman container:
+```bash
+podman run --rm --network=host -v "$PWD:/workspace" -w /workspace \
+  localhost/ubuntu-snap-builder:latest snapcraft pack --destructive-mode
+```
+
+#### Snapcraft / Snap Store Publishing Policy
+- **Confinement & Base**: Strictly confined (`confinement: strict`, `grade: stable`, `base: core26`) using Canonical's `gnome` extension and AppStream metadata (`adopt-info` + `parse-info`).
+- **Plug Justifications**:
+  - `home`: Read/write kernel build outputs in `~/kernel-build-deb/` and saved `.config` files.
+  - `network`: Query upstream CachyOS kernel releases, PKGBUILDs, and patches.
+  - `system-observe` / `hardware-observe` / `mount-observe`: Read CPU microarchitecture, running kernel version, hardware modules, and filesystem layout for build configuration.
+
+---
+
 ### Method 3: Flathub & Flatpak Bundle
 
 Install the Flatpak (`io.github.Antux912012.debian-cachy-os-kernel-updater`):
