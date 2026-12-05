@@ -14,6 +14,10 @@ An independent, community-driven **GTK4 / Libadwaita** application designed for 
 ![Version](https://img.shields.io/badge/version-1.2.1-00A896.svg)
 ![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)
 
+<p align="left">
+  <a href="https://snapcraft.io/cachy-deb-updater"><img src="https://snapcraft.io/en/dark/install.svg" alt="Get it from the Snap Store" /></a>
+</p>
+
 <p align="center">
   <img src="assets/io.github.Antux912012.debian-cachy-os-kernel-updater.svg" alt="Kernel Updater for CachyOS on Debian Logo" width="180">
 </p>
