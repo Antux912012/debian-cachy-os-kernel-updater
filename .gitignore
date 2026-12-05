@@ -41,3 +41,9 @@ flatpak_repo/
 .flatpak-builder/
 *.flatpak
 
+# Snap & RPM build artifacts
+*.snap
+prime/
+stage/
+rpm_dist/
+

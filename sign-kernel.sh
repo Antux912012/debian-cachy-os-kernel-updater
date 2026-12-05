@@ -30,12 +30,19 @@ ARG3="${POSITIONAL_ARGS[2]:-}"
 ARG4="${POSITIONAL_ARGS[3]:-}"
 
 MOK_PASS_FROM_FILE=""
+# shellcheck disable=SC2329
 cleanup_pass_file() {
     if [[ -n "${PASS_FILE:-}" && -f "$PASS_FILE" ]]; then
         rm -f "$PASS_FILE" || true
     fi
 }
 trap cleanup_pass_file EXIT
+
+find_newest_vmlinuz() {
+    local pattern="$1"
+    find /boot -maxdepth 1 -name "$pattern" ! -name '*.old' ! -name '*.signed' -printf '%T@ %p\n' 2>/dev/null \
+        | sort -rn | head -n1 | cut -d' ' -f2- || true
+}
 
 if [[ -n "$PASS_FILE" && -f "$PASS_FILE" ]]; then
     MOK_PASS_FROM_FILE=$(cat "$PASS_FILE")
@@ -287,7 +294,7 @@ if [[ "$ACTION" == "--reset-and-recreate" ]]; then
     fi
 
     # Also re-sign the latest installed CachyOS kernel in /boot if present so it matches the new key
-    NEWEST_VMLINUZ=$(ls -t /boot/vmlinuz-*cachy* 2>/dev/null | grep -v '\.old$' | grep -v '\.signed$' | head -n1 || true)
+    NEWEST_VMLINUZ=$(find_newest_vmlinuz 'vmlinuz-*cachy*')
     if [[ -n "$NEWEST_VMLINUZ" && -f "$NEWEST_VMLINUZ" ]]; then
         KVER="${NEWEST_VMLINUZ#/boot/vmlinuz-}"
         if command -v sbverify >/dev/null 2>&1 && sbverify --cert "$MOK_PEM" "$NEWEST_VMLINUZ" >/dev/null 2>&1; then
@@ -351,7 +358,12 @@ if [[ "$ACTION" == "--install-and-sign" ]]; then
         exit 1
     fi
 
-    LATEST_IMAGE_DEB=$(ls -t "${IMAGE_DEBS[@]}" | head -n1)
+    LATEST_IMAGE_DEB="${IMAGE_DEBS[0]}"
+    for deb in "${IMAGE_DEBS[@]:1}"; do
+        if [[ "$deb" -nt "$LATEST_IMAGE_DEB" ]]; then
+            LATEST_IMAGE_DEB="$deb"
+        fi
+    done
     VMLINUZ_IN_DEB=$(dpkg-deb -c "$LATEST_IMAGE_DEB" | awk '{print $6}' | grep -E '^\./boot/vmlinuz-' | head -n1 || true)
     if [[ -n "$VMLINUZ_IN_DEB" ]]; then
         DETECTED_KVER="${VMLINUZ_IN_DEB#./boot/vmlinuz-}"
@@ -404,9 +416,9 @@ fi
 
 # Auto-detect newest /boot/vmlinuz-*cachy* if not already set
 if [[ -z "$DETECTED_KVER" ]]; then
-    NEWEST_VMLINUZ=$(ls -t /boot/vmlinuz-*cachy* 2>/dev/null | grep -v '\.old$' | grep -v '\.signed$' | head -n1 || true)
+    NEWEST_VMLINUZ=$(find_newest_vmlinuz 'vmlinuz-*cachy*')
     if [[ -z "$NEWEST_VMLINUZ" ]]; then
-        NEWEST_VMLINUZ=$(ls -t /boot/vmlinuz-* 2>/dev/null | grep -v '\.old$' | grep -v '\.signed$' | head -n1 || true)
+        NEWEST_VMLINUZ=$(find_newest_vmlinuz 'vmlinuz-*')
     fi
     if [[ -z "$NEWEST_VMLINUZ" ]]; then
         log_err "No /boot/vmlinuz-* kernel image found to sign!"
