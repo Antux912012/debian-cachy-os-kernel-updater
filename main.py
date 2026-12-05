@@ -11,7 +11,7 @@ from gi.repository import Gtk, Adw, GLib, Gdk, Gio, GObject
 
 from kernel_manager import KernelManager
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 
 
 class KernelUpdaterWindow(Adw.ApplicationWindow):
@@ -407,7 +407,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         self.hw_config_row = Adw.ActionRow(
             title="Optimize Drivers for This Hardware",
-            subtitle="Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe & filesystem baselines"
+            subtitle="Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe, Snap/AppArmor & filesystem baselines"
         )
         self.hw_config_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
         self.hw_config_row.add_suffix(self.hw_config_check)
@@ -960,7 +960,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
             self.hw_config_check.set_sensitive(True)
             self.hw_config_check.set_active(True)
             self.hw_config_row.set_sensitive(True)
-            self.hw_config_row.set_subtitle("Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe & filesystem baselines")
+            self.hw_config_row.set_subtitle("Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe, Snap/AppArmor & filesystem baselines")
 
         def dep_worker():
             missing = self.kernel_manager.check_build_dependencies(use_container=use_container)

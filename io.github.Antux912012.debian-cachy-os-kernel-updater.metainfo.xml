@@ -49,6 +49,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.4" date="2026-12-05">
+      <description>
+        <p>Version 1.2.4 Ubuntu Snap &amp; AppArmor Compatibility Fix:</p>
+        <ul>
+          <li>Preserved squashfs, loop, overlay, and fuse in both localmodconfig seed modules and safety baselines so Snap packages mount reliably on Ubuntu and Debian</li>
+          <li>Enabled AppArmor as a default active LSM in CONFIG_LSM and CONFIG_DEFAULT_SECURITY_APPARMOR for strict Snap confinement out of the box</li>
+          <li>Enforced confinement primitives (CONFIG_CGROUPS, CONFIG_NAMESPACES, CONFIG_USER_NS, CONFIG_SECCOMP_FILTER) in kernel safety baselines</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.3" date="2026-12-01">
       <description>
         <p>Version 1.2.3 CachyOS Scheduler Patching &amp; Full Kernel Tuning:</p>

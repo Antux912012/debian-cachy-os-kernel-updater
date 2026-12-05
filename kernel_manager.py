@@ -1540,7 +1540,9 @@ WORKDIR /workspace
                 # Core storage, input & ZRAM
                 'nvme', 'nvme_core', 'ahci', 'libahci', 'sd_mod', 'usb_storage', 'uas',
                 'hid', 'usbhid', 'hid_generic', 'uhid', 'ext4', 'btrfs', 'vfat', 'fat',
-                'zram', 'zsmalloc'
+                'zram', 'zsmalloc',
+                # Snap, container & virtual filesystem baselines
+                'squashfs', 'loop', 'overlay', 'fuse'
             ]
             existing_mods = set()
             for line in lsmod_raw.splitlines()[1:]:
@@ -1596,6 +1598,34 @@ WORKDIR /workspace
             ('enable', 'CONFIG_FAT_FS'),
             ('module', 'CONFIG_EXFAT_FS'),
             ('module', 'CONFIG_NTFS3_FS'),
+            # Snap & Container filesystems / block devices
+            ('module', 'CONFIG_BLK_DEV_LOOP'),
+            ('module', 'CONFIG_OVERLAY_FS'),
+            ('enable', 'CONFIG_FUSE_FS'),
+            ('module', 'CONFIG_SQUASHFS'),
+            ('enable', 'CONFIG_SQUASHFS_FILE_DIRECT'),
+            ('enable', 'CONFIG_SQUASHFS_DECOMP_MULTI_PERCPU'),
+            ('enable', 'CONFIG_SQUASHFS_ZLIB'),
+            ('enable', 'CONFIG_SQUASHFS_LZ4'),
+            ('enable', 'CONFIG_SQUASHFS_LZO'),
+            ('enable', 'CONFIG_SQUASHFS_XZ'),
+            ('enable', 'CONFIG_SQUASHFS_ZSTD'),
+            # Confinement primitives (Snap, Flatpak, Podman/Docker)
+            ('enable', 'CONFIG_CGROUPS'),
+            ('enable', 'CONFIG_NAMESPACES'),
+            ('enable', 'CONFIG_USER_NS'),
+            ('enable', 'CONFIG_SECCOMP'),
+            ('enable', 'CONFIG_SECCOMP_FILTER'),
+            # AppArmor & LSM Stack (Required for Ubuntu / Snap strict confinement)
+            ('enable', 'CONFIG_SECURITY_APPARMOR'),
+            ('enable', 'CONFIG_SECURITY_APPARMOR_INTROSPECT_POLICY'),
+            ('enable', 'CONFIG_SECURITY_APPARMOR_HASH'),
+            ('enable', 'CONFIG_SECURITY_APPARMOR_HASH_DEFAULT'),
+            ('enable', 'CONFIG_SECURITY_APPARMOR_EXPORT_BINARY'),
+            ('enable', 'CONFIG_SECURITY_APPARMOR_COMPRESSED_POLICY'),
+            ('enable', 'CONFIG_SECURITY_APPARMOR_PARANOID_LOAD'),
+            ('enable', 'CONFIG_DEFAULT_SECURITY_APPARMOR'),
+            ('disable', 'CONFIG_DEFAULT_SECURITY_DAC'),
             # Essential storage
             ('enable', 'CONFIG_BLK_DEV_SD'),
             ('enable', 'CONFIG_BLK_DEV_NVME'),
@@ -1913,6 +1943,27 @@ WORKDIR /workspace
             safeties.append(('module', 'CONFIG_DELL_WMI'))
         elif 'asus' in mfg:
             safeties.append(('module', 'CONFIG_ASUS_WMI'))
+
+        # Ensure AppArmor is included in CONFIG_LSM while preserving upstream LSMs
+        lsm_list = None
+        try:
+            with open(config_dst, 'r', encoding='utf-8', errors='ignore') as cfg_f:
+                for cfg_line in cfg_f:
+                    if cfg_line.startswith('CONFIG_LSM='):
+                        lsm_list = cfg_line.split('=', 1)[1].strip().strip('"')
+                        break
+        except OSError:
+            pass
+        if lsm_list:
+            lsm_items = [x.strip() for x in lsm_list.split(',') if x.strip()]
+            if 'apparmor' not in lsm_items:
+                if 'bpf' in lsm_items:
+                    lsm_items.insert(lsm_items.index('bpf'), 'apparmor')
+                else:
+                    lsm_items.append('apparmor')
+            safeties.append(('set-str', 'CONFIG_LSM', ','.join(lsm_items)))
+        else:
+            safeties.append(('set-str', 'CONFIG_LSM', 'landlock,lockdown,yama,integrity,apparmor,bpf'))
 
         batched_safety_cmd = ['bash', 'scripts/config']
         for item in safeties:
