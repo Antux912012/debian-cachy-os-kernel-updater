@@ -46,4 +46,4 @@ echo "=== Building AppImage ==="
 PATH="$PWD:$PATH" appimage-builder --recipe AppImageBuilder.yml --skip-test
 
 echo "=== Build Complete ==="
-ls -lh *.AppImage
+ls -lh ./*.AppImage
