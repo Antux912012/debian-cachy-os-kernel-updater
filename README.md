@@ -422,3 +422,9 @@ GNU General Public License for more details.
 
 See the full [LICENSE](LICENSE) file for complete licensing terms, warranty disclaimer, and conditions.
 
+
+---
+
+<p align="center">
+  <a href="https://lounge.ai/@antux912012"><img src="https://lounge.ai/api/badge/antux912012" alt="Antonio De Gaetano on AI Lounge" height="28"></a>
+</p>
