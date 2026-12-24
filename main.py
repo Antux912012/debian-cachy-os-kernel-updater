@@ -2,6 +2,7 @@ import sys
 import os
 import subprocess
 import threading
+from collections import deque
 import re
 import gi
 
@@ -11,7 +12,7 @@ from gi.repository import Gtk, Adw, GLib, Gdk, Gio, GObject
 
 from kernel_manager import KernelManager
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.6"
 
 
 class KernelUpdaterWindow(Adw.ApplicationWindow):
@@ -39,6 +40,12 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.versions_list = []
         self.is_secure_boot = False
         self._installed_kernel_rows = []
+        self._is_busy = False
+        self._log_queue = deque()
+        self._log_lock = threading.Lock()
+        self._log_flush_scheduled = False
+
+        self.connect("close-request", self._on_close_request)
 
         self._apply_custom_css()
         self._register_window_actions()
@@ -155,7 +162,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.latest_row = Adw.ActionRow(title="Latest CachyOS Release", subtitle="Querying GitHub...")
         status_group.add(self.latest_row)
 
-        self.sb_summary_row = Adw.ActionRow(title="UEFI Secure Boot & MOK", subtitle="Checking firmware state...")
+        self.sb_summary_row = Adw.ActionRow(title="UEFI Secure Boot &amp; MOK", subtitle="Checking firmware state...")
         self.sb_banner_pill = Gtk.Label(label="Checking...")
         self.sb_banner_pill.add_css_class("sb-pill-inactive")
         self.sb_banner_pill.set_valign(Gtk.Align.CENTER)
@@ -166,7 +173,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         # 2. Step 1: Kernel & Performance Profile
         step1_group = Adw.PreferencesGroup(
-            title="1. Kernel & Performance Profile",
+            title="1. Kernel &amp; Performance Profile",
             description="Choose the kernel series, CPU scheduler, and target instruction set."
         )
 
@@ -198,7 +205,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.cpu_arch_row.set_model(Gtk.StringList.new([
             "Generic x86-64 (Universal)",
             "Native (-march=native, This PC Only)",
-            "Generic x86-64-v3 (Modern AVX2 CPUs)"
+            "Generic x86-64-v3 (Modern AVX2 CPUs)",
+            "Generic x86-64-v4 (Modern AVX-512 CPUs)"
         ]))
         self.cpu_arch_row.set_selected(0)
         self.cpu_arch_row.connect("notify::selected", self.on_arch_selected)
@@ -206,11 +214,11 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         content.append(step1_group)
 
-        # 3. Step 2: Advanced Kernel & Build Options (Progressive Disclosure)
+        # 3. Step 2: Advanced Compiling & Kernel Options (Progressive Disclosure)
         step2_group = Adw.PreferencesGroup()
         self.advanced_expander = Adw.ExpanderRow(
-            title="2. Advanced Kernel & Build Options",
-            subtitle="Build environment, Clang ThinLTO, timer tick rate, and packaging"
+            title="2. Advanced Compiling &amp; Kernel Options",
+            subtitle="Build environment, Clang ThinLTO, tick rate, compression, mitigations, and packaging"
         )
 
         self.build_mode_row = Adw.ComboRow(
@@ -219,14 +227,15 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         )
         self.build_mode_row.set_model(Gtk.StringList.new([
             "Native Host Build (Fastest)",
-            "Isolated Container (Podman / Docker)"
+            "Isolated Container (Podman / Docker)",
+            "Experimental: Native Hardware in Container (Podman / Docker)"
         ]))
         self.build_mode_row.set_selected(0)
         self.build_mode_row.connect("notify::selected", self.on_build_mode_selected)
         self.advanced_expander.add_row(self.build_mode_row)
 
         self.compiler_lto_row = Adw.ComboRow(
-            title="Compiler & LTO",
+            title="Compiler &amp; LTO",
             subtitle="Clang ThinLTO provides strong performance with fast link times"
         )
         self.compiler_lto_row.set_model(Gtk.StringList.new([
@@ -240,7 +249,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         self.tick_rate_row = Adw.ComboRow(
             title="Timer Tick Rate",
-            subtitle="Higher tick rates lower latency; 250/100 Hz maximize battery & throughput"
+            subtitle="Higher tick rates lower latency; 250/100 Hz maximize battery &amp; throughput"
         )
         self.tick_rate_row.set_model(Gtk.StringList.new([
             "1000 Hz (Desktop / Gaming)",
@@ -268,7 +277,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         self.preempt_row = Adw.ComboRow(
             title="CPU Preemption Model",
-            subtitle="Full Preempt maximizes desktop & gaming responsiveness"
+            subtitle="Full Preempt maximizes desktop &amp; gaming responsiveness"
         )
         self.preempt_row.set_model(Gtk.StringList.new([
             "Full Preempt (Low-Latency Desktop, Recommended)",
@@ -393,6 +402,37 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         damon_row.set_activatable_widget(self.damon_check)
         self.advanced_expander.add_row(damon_row)
 
+        self.kernel_comp_row = Adw.ComboRow(
+            title="Kernel Image Compression",
+            subtitle="Zstd balances boot speed &amp; image size; LZ4 yields fastest decompression"
+        )
+        self.kernel_comp_row.set_model(Gtk.StringList.new([
+            "Zstd (Recommended)",
+            "LZ4 (Fastest Boot)",
+            "XZ (Smallest Image)",
+            "Gzip (Maximum Compatibility)"
+        ]))
+        self.kernel_comp_row.set_selected(0)
+        self.advanced_expander.add_row(self.kernel_comp_row)
+
+        mitigations_row = Adw.ActionRow(
+            title="CPU Vulnerability Mitigations",
+            subtitle="Disable only on trusted single-user systems for maximum raw performance"
+        )
+        self.mitigations_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
+        mitigations_row.add_suffix(self.mitigations_check)
+        mitigations_row.set_activatable_widget(self.mitigations_check)
+        self.advanced_expander.add_row(mitigations_row)
+
+        reuse_cfg_row = Adw.ActionRow(
+            title="Reuse Saved Kernel Config",
+            subtitle="Preserves previous build settings; disable to reset to fresh CachyOS defaults"
+        )
+        self.reuse_config_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
+        reuse_cfg_row.add_suffix(self.reuse_config_check)
+        reuse_cfg_row.set_activatable_widget(self.reuse_config_check)
+        self.advanced_expander.add_row(reuse_cfg_row)
+
         cpu_count = os.cpu_count() or 4
         default_threads = max(1, cpu_count - 1)
         threads_row = Adw.ActionRow(
@@ -407,7 +447,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         self.hw_config_row = Adw.ActionRow(
             title="Optimize Drivers for This Hardware",
-            subtitle="Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe, Snap/AppArmor & filesystem baselines"
+            subtitle="Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe, Snap/AppArmor &amp; filesystem baselines"
         )
         self.hw_config_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
         self.hw_config_row.add_suffix(self.hw_config_check)
@@ -422,6 +462,15 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         strip_row.add_suffix(self.strip_debug_check)
         strip_row.set_activatable_widget(self.strip_debug_check)
         self.advanced_expander.add_row(strip_row)
+
+        clean_row = Adw.ActionRow(
+            title="Clean Build Workspace After Compilation",
+            subtitle="Reclaims 15–30 GB of disk space after .deb packaging while preserving ccache"
+        )
+        self.clean_after_build_check = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
+        clean_row.add_suffix(self.clean_after_build_check)
+        clean_row.set_activatable_widget(self.clean_after_build_check)
+        self.advanced_expander.add_row(clean_row)
 
         auto_inst_row = Adw.ActionRow(
             title="Install Automatically After Build",
@@ -507,7 +556,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         # UEFI & MOK Status
         sb_group = Adw.PreferencesGroup(
-            title="UEFI Secure Boot & MOK Status",
+            title="UEFI Secure Boot &amp; MOK Status",
             description="Machine Owner Keys (MOK) allow your custom-compiled kernel and DKMS drivers to boot with Secure Boot enabled."
         )
 
@@ -541,7 +590,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         mgmt_group = Adw.PreferencesGroup(title="MOK Key Management")
 
         sign_row = Adw.ActionRow(
-            title="Sign & Enroll Installed Kernel",
+            title="Sign &amp; Enroll Installed Kernel",
             subtitle="Sign /boot/vmlinuz and out-of-tree DKMS modules, and queue MOK enrollment if needed"
         )
         self.sign_installed_action_button = Gtk.Button(label="Sign & Enroll", valign=Gtk.Align.CENTER)
@@ -552,7 +601,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         mgmt_group.add(sign_row)
 
         reset_row = Adw.ActionRow(
-            title="Reset & Recreate MOK Keys",
+            title="Reset &amp; Recreate MOK Keys",
             subtitle="Revoke old UEFI enrollment, generate fresh RSA-2048 keys, and re-sign the installed kernel"
         )
         self.reset_mok_button = Gtk.Button(label="Reset Keys", valign=Gtk.Align.CENTER)
@@ -595,7 +644,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         content.append(self.kernels_group)
 
         # Build & Installation Log Group
-        log_group = Adw.PreferencesGroup(title="Build & Installation Log")
+        log_group = Adw.PreferencesGroup(title="Build &amp; Installation Log")
         log_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
 
         self.invert_log_button = Gtk.Button(icon_name="weather-clear-night-symbolic")
@@ -635,6 +684,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
 
         buf = self.terminal_view.get_buffer()
         self.terminal_theme_tag = buf.create_tag("theme_text", foreground="#ffffff", background="#000000")
+        self._log_end_mark = buf.create_mark("log_end", buf.get_end_iter(), False)
 
         self.terminal_scroller.set_child(self.terminal_view)
         log_group.add(self.terminal_scroller)
@@ -645,9 +695,10 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
     def _schedule_startup_checks(self):
         """Runs initial host/cache/dependency/network checks in a background thread so UI paints immediately."""
         self.log(f"[*] CachyOS Kernel Updater v{APP_VERSION} initialized ({self.kernel_manager.host_distro.get('name', 'Debian/Ubuntu')}).")
+        initial_out_dir = self.get_current_output_dir()
 
         def worker():
-            sb_status = self.kernel_manager.get_mok_status(self.get_current_output_dir())
+            sb_status = self.kernel_manager.get_mok_status(initial_out_dir)
             cleaned = self.kernel_manager.cleanup_cache_on_startup(progress_callback=self.log)
             missing_deps = self.kernel_manager.check_build_dependencies(use_container=False)
             installed_kernels = self.kernel_manager.get_installed_kernels()
@@ -843,18 +894,54 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
             buf = self.terminal_view.get_buffer()
             buf.apply_tag(self.terminal_theme_tag, buf.get_start_iter(), buf.get_end_iter())
 
-    def log(self, message):
-        GLib.idle_add(self._log_idle, message)
+    def _on_close_request(self, *_args):
+        if not getattr(self, "_is_busy", False):
+            return False
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading="Operation In Progress",
+            body="A kernel build or installation is currently running. Closing now may leave partial build files or an incomplete package transaction."
+        )
+        dialog.add_response("keep", "Keep Open")
+        dialog.add_response("quit", "Close Anyway")
+        dialog.set_response_appearance("quit", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda _d, r: self.destroy() if r == "quit" else None)
+        dialog.present()
+        return True
 
-    def _log_idle(self, message):
+    def log(self, message):
+        with self._log_lock:
+            self._log_queue.append(str(message))
+            if not self._log_flush_scheduled:
+                self._log_flush_scheduled = True
+                GLib.timeout_add(80, self._flush_log_queue)
+
+    def _flush_log_queue(self):
+        with self._log_lock:
+            if not self._log_queue:
+                self._log_flush_scheduled = False
+                return False
+            chunk = "\n".join(self._log_queue) + "\n"
+            self._log_queue.clear()
+            self._log_flush_scheduled = False
+
         buffer = self.terminal_view.get_buffer()
         end_iter = buffer.get_end_iter()
         if hasattr(self, "terminal_theme_tag") and self.terminal_theme_tag:
-            buffer.insert_with_tags(end_iter, message + "\n", self.terminal_theme_tag)
+            buffer.insert_with_tags(end_iter, chunk, self.terminal_theme_tag)
         else:
-            buffer.insert(end_iter, message + "\n")
-        mark = buffer.create_mark(None, buffer.get_end_iter(), False)
-        self.terminal_view.scroll_to_mark(mark, 0.0, True, 0.0, 1.0)
+            buffer.insert(end_iter, chunk)
+
+        # Keep TextBuffer bounded to avoid unbounded memory/layout overhead on 50k+ line builds
+        line_count = buffer.get_line_count()
+        if line_count > 4500:
+            trim_iter = buffer.get_iter_at_line(line_count - 4000)
+            if isinstance(trim_iter, tuple):
+                trim_iter = trim_iter[1]
+            buffer.delete(buffer.get_start_iter(), trim_iter)
+
+        buffer.move_mark(self._log_end_mark, buffer.get_end_iter())
+        self.terminal_view.scroll_to_mark(self._log_end_mark, 0.0, True, 0.0, 1.0)
         return False
 
     def update_stage_progress(self, stage: int, total_stages: int, description: str):
@@ -869,7 +956,9 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         if self.versions_list and 0 <= sel_idx < len(self.versions_list):
             ver = self.versions_list[sel_idx]['version']
         is_native = (self.cpu_arch_row.get_selected() == 1)
-        return self.kernel_manager.last_output_dir or self.kernel_manager.get_output_kernel_dir(is_native=is_native, version=ver)
+        if ver:
+            return self.kernel_manager.get_output_kernel_dir(is_native=is_native, version=ver)
+        return self.kernel_manager.last_output_dir or self.kernel_manager.get_output_kernel_dir(is_native=is_native, version=None)
 
     def update_output_path_display(self):
         target_dir = self.get_current_output_dir()
@@ -893,6 +982,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                 self.log(f"[!] Could not open folder: {e}")
 
     def _set_action_buttons_sensitive(self, sensitive: bool, include_aux: bool = False):
+        self._is_busy = not sensitive
         for attr in ("start_build_button", "install_existing_button", "sign_installed_action_button", "reset_mok_button"):
             btn = getattr(self, attr, None)
             if btn is not None:
@@ -944,9 +1034,23 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.update_output_path_display()
 
     def on_build_mode_selected(self, row, param):
-        use_container = (self.build_mode_row.get_selected() == 1)
+        sel = self.build_mode_row.get_selected()
+        use_container = sel in (1, 2)
+        container_native = (sel == 2)
         engine = self.kernel_manager.get_container_engine()
-        if use_container:
+        if container_native:
+            eng_txt = engine.capitalize() if engine else "Podman"
+            self.build_mode_row.set_subtitle(
+                f"Experimental ({eng_txt}): captures host hardware config without host compiler deps"
+            )
+            self.hw_config_check.set_sensitive(True)
+            self.hw_config_check.set_active(True)
+            self.hw_config_row.set_sensitive(True)
+            self.hw_config_row.set_subtitle(
+                "Experimental: snapshots host lsmod + hardware profile and compiles natively inside container"
+            )
+            self.cpu_arch_row.set_selected(1)  # Native (-march=native, This PC Only)
+        elif use_container:
             if engine:
                 self.build_mode_row.set_subtitle(f"Detected engine: {engine.capitalize()} (isolated Debian builder)")
             else:
@@ -960,7 +1064,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
             self.hw_config_check.set_sensitive(True)
             self.hw_config_check.set_active(True)
             self.hw_config_row.set_sensitive(True)
-            self.hw_config_row.set_subtitle("Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe, Snap/AppArmor & filesystem baselines")
+            self.hw_config_row.set_subtitle("Uses localmodconfig while preserving Wi-Fi, Bluetooth, NVMe, Snap/AppArmor &amp; filesystem baselines")
 
         def dep_worker():
             missing = self.kernel_manager.check_build_dependencies(use_container=use_container)
@@ -1028,7 +1132,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self._open_folder_in_file_manager(out_dir, "output folder")
 
     def on_install_deps_clicked(self, button):
-        use_container = (self.build_mode_row.get_selected() == 1)
+        use_container = self.build_mode_row.get_selected() in (1, 2)
         missing = self.kernel_manager.check_build_dependencies(use_container=use_container)
         if not missing:
             dialog = Adw.MessageDialog(
@@ -1073,7 +1177,7 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         return False
 
     def on_start_build_clicked(self, button):
-        use_container = (self.build_mode_row.get_selected() == 1)
+        use_container = self.build_mode_row.get_selected() in (1, 2)
         missing = self.kernel_manager.check_build_dependencies(use_container=use_container)
         if missing:
             dialog = Adw.MessageDialog(
@@ -1101,14 +1205,17 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         tag = target_rel['tag'] if target_rel else self.kernel_manager.latest_tag
         dl_url = target_rel['download_url'] if target_rel else self.kernel_manager.download_url
 
-        use_container = (self.build_mode_row.get_selected() == 1)
-        use_localmodconfig = False if use_container else self.hw_config_check.get_active()
+        sel_mode = self.build_mode_row.get_selected()
+        use_container = sel_mode in (1, 2)
+        container_native = (sel_mode == 2)
+        use_localmodconfig = self.hw_config_check.get_active() if (not use_container or container_native) else False
         strip_debug_symbols = self.strip_debug_check.get_active()
+        clean_after_build = self.clean_after_build_check.get_active()
         auto_install = self.auto_install_check.get_active()
         sign_after_install = self.sign_postinst_check.get_active()
 
         arch_idx = self.cpu_arch_row.get_selected()
-        cpu_arch = ['generic', 'native', 'x86-64-v3'][arch_idx]
+        cpu_arch = ['generic', 'native', 'x86-64-v3', 'x86-64-v4'][arch_idx]
 
         lto_idx = self.compiler_lto_row.get_selected()
         compiler_lto = ['gcc_none', 'clang_none', 'clang_thin', 'clang_full'][lto_idx]
@@ -1152,12 +1259,32 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         numa = self.numa_check.get_active()
         damon = self.damon_check.get_active()
 
+        comp_idx = self.kernel_comp_row.get_selected()
+        kernel_compression = ['zstd', 'lz4', 'xz', 'gzip'][comp_idx]
+        cpu_mitigations = self.mitigations_check.get_active()
+        reuse_saved_config = self.reuse_config_check.get_active()
+
         threads = int(self.threads_spin.get_value())
 
         output_dir = self.kernel_manager.get_output_kernel_dir(is_native=(cpu_arch == 'native'), version=ver)
-        mode_str = f"Container ({self.kernel_manager.get_container_engine() or 'Podman'})" if use_container else "Native Host System"
-        opt_str = "Native (-march=native)" if cpu_arch == 'native' else ("Generic x86-64-v3" if cpu_arch == 'x86-64-v3' else "Generic x86-64")
-        hw_str = "Universal Drivers (Container)" if use_container else ("Current Hardware (localmodconfig)" if use_localmodconfig else "Universal Drivers")
+        eng_name = (self.kernel_manager.get_container_engine() or 'Podman').capitalize()
+        if container_native:
+            mode_str = f"Experimental Native in Container ({eng_name})"
+        elif use_container:
+            mode_str = f"Container ({eng_name})"
+        else:
+            mode_str = "Native Host System"
+        opt_str = {
+            'native': "Native (-march=native)",
+            'x86-64-v4': "Generic x86-64-v4 (AVX-512)",
+            'x86-64-v3': "Generic x86-64-v3 (AVX2)",
+        }.get(cpu_arch, "Generic x86-64")
+        if container_native and use_localmodconfig:
+            hw_str = "Current Hardware (localmodconfig -> Container)"
+        elif use_container:
+            hw_str = "Universal Drivers (Container)"
+        else:
+            hw_str = "Current Hardware (localmodconfig)" if use_localmodconfig else "Universal Drivers"
 
         dialog = Adw.MessageDialog(
             transient_for=self,
@@ -1169,7 +1296,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                 f"CPU Architecture: {opt_str}\n"
                 f"Scheduler: {cpu_scheduler.upper()} | Preempt: {preempt_mode.upper()} | Tick: {tick_rate} Hz ({tickless_mode})\n"
                 f"I/O: {io_scheduler.upper()} | ZRAM: {zram_mode.upper()} | TCP: {tcp_congestion.upper()} | -{cc_optimization.upper()}\n"
-                f"THP: {hugepages} | MGLRU: {lru_mode} | Gov: {cpu_governor} | Threads: {threads}\n\n"
+                f"THP: {hugepages} | MGLRU: {lru_mode} | Gov: {cpu_governor} | Comp: {kernel_compression.upper()} | Threads: {threads}\n"
+                f"CPU Mitigations: {'Enabled' if cpu_mitigations else 'Disabled'} | Reuse Config: {'Yes' if reuse_saved_config else 'Fresh'}\n\n"
                 f"Output Directory:\n{output_dir}\n\n"
                 f"Auto-Install: {'Yes' if auto_install else 'No'} | Secure Boot MOK Sign: {'Yes' if sign_after_install else 'No'}"
             )
@@ -1187,8 +1315,11 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                         self.log(f"[!] Note on output directory: {e}")
                     self._start_kernel_build(
                         ver=ver, tag=tag, dl_url=dl_url,
-                        use_container=use_container, use_localmodconfig=use_localmodconfig,
-                        strip_debug_symbols=strip_debug_symbols, auto_install=auto_install,
+                        use_container=use_container, container_native=container_native,
+                        use_localmodconfig=use_localmodconfig,
+                        strip_debug_symbols=strip_debug_symbols,
+                        clean_after_build=clean_after_build,
+                        auto_install=auto_install,
                         sign_after_install=sign_after_install, cpu_arch=cpu_arch,
                         compiler_lto=compiler_lto, cpu_scheduler=cpu_scheduler,
                         tick_rate=tick_rate, tickless_mode=tickless_mode,
@@ -1197,6 +1328,9 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                         tcp_congestion=tcp_congestion, hugepages=hugepages,
                         lru_mode=lru_mode, cpu_governor=cpu_governor,
                         nr_cpus=nr_cpus, numa=numa, damon=damon,
+                        kernel_compression=kernel_compression,
+                        cpu_mitigations=cpu_mitigations,
+                        reuse_saved_config=reuse_saved_config,
                         threads=threads, mok_password=mok_password
                     )
 
@@ -1211,12 +1345,13 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         dialog.present()
 
     def _start_kernel_build(
-        self, ver, tag, dl_url, use_container, use_localmodconfig,
-        strip_debug_symbols, auto_install, sign_after_install, cpu_arch,
+        self, ver, tag, dl_url, use_container, container_native, use_localmodconfig,
+        strip_debug_symbols, clean_after_build, auto_install, sign_after_install, cpu_arch,
         compiler_lto, cpu_scheduler, tick_rate, tickless_mode,
         preempt_mode, io_scheduler, zram_mode, cc_optimization,
         tcp_congestion, hugepages, lru_mode, cpu_governor,
-        nr_cpus, numa, damon, threads, mok_password=""
+        nr_cpus, numa, damon, kernel_compression, cpu_mitigations,
+        reuse_saved_config, threads, mok_password=""
     ):
         total_stages = 5 if auto_install else 4
         self._set_action_buttons_sensitive(False, include_aux=True)
@@ -1225,7 +1360,8 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
         self.log("\n=======================================================")
         self.log("[*] Starting CachyOS Kernel Automated Build Pipeline...")
         self.log(f"    • Target Version: {ver} ({tag})")
-        self.log(f"    • Build Mode: {'Container' if use_container else 'Native Host'}")
+        mode_log = 'Experimental Native in Container' if container_native else ('Container' if use_container else 'Native Host')
+        self.log(f"    • Build Mode: {mode_log}")
         self.log(f"    • CPU Architecture: {cpu_arch} | Scheduler: {cpu_scheduler} | Preempt: {preempt_mode}")
         self.log(f"    • Tick: {tick_rate} Hz ({tickless_mode}) | I/O: {io_scheduler} | ZRAM: {zram_mode} | -j{threads}")
         self.log(f"    • Tuning: -{cc_optimization.upper()} | TCP: {tcp_congestion.upper()} | THP: {hugepages} | MGLRU: {lru_mode} | Gov: {cpu_governor}")
@@ -1254,8 +1390,10 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                     progress_callback=self.log,
                     stage_callback=stage_cb,
                     use_container=use_container,
+                    container_native=container_native,
                     use_localmodconfig=use_localmodconfig,
                     strip_debug_symbols=strip_debug_symbols,
+                    clean_after_build=clean_after_build,
                     cpu_scheduler=cpu_scheduler,
                     compiler_lto=compiler_lto,
                     cpu_arch=cpu_arch,
@@ -1273,6 +1411,9 @@ class KernelUpdaterWindow(Adw.ApplicationWindow):
                     cpu_governor=cpu_governor,
                     numa=numa,
                     damon=damon,
+                    kernel_compression=kernel_compression,
+                    cpu_mitigations=cpu_mitigations,
+                    reuse_saved_config=reuse_saved_config,
                     threads=threads
                 )
 

@@ -49,6 +49,23 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.6" date="2026-12-24">
+      <description>
+        <p>GNOME 51 / Python 3.14 runtime migration and version harmonization.</p>
+      </description>
+    </release>
+    <release version="1.2.5" date="2026-12-07">
+      <description>
+        <p>Version 1.2.5 Advanced Compiling Options, Experimental Container Native Mode &amp; Stability:</p>
+        <ul>
+          <li>Fixed Pango markup escaping so all section titles and the Advanced Compiling &amp; Kernel Options expander render cleanly</li>
+          <li>Added x86-64-v4 (AVX-512), Kernel Image Compression (Zstd/LZ4/XZ/Gzip), CPU Vulnerability Mitigations toggle, and Reuse Saved Kernel Config option</li>
+          <li>Added Experimental Native Hardware in Container (Podman/Docker) build mode using host lsmod + ccache without host compiler dependencies</li>
+          <li>Hardened Containerfile v3 with ccache, zlib1g-dev, libzstd-dev, liblz4-dev, gettext, UTF-8 locale, --network=none build isolation, and automatic post-build disk cleanup</li>
+          <li>Improved GTK4/Libadwaita UI responsiveness with batched log streaming, 4,000-line buffer capping, main-thread widget safety, and close-during-build protection</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.4" date="2026-12-05">
       <description>
         <p>Version 1.2.4 Ubuntu Snap &amp; AppArmor Compatibility Fix:</p>

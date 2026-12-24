@@ -7,7 +7,7 @@ import glob
 import json
 import stat
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.6"
 
 # CPU scheduler profiles. The CachyOS/linux release tarballs ship the CachyOS base
 # patchset (sched_ext, ADIOS, BBR3, O3, HZ_600/750, PREEMPT_RT, ...) but NOT the BORE
@@ -91,6 +91,9 @@ class KernelManager:
             'bc',
             'bison',
             'flex',
+            'gawk',
+            'gettext',
+            'pkgconf',
             'libssl-dev',
             'libelf-dev',
             'libncurses-dev',
@@ -98,6 +101,9 @@ class KernelManager:
             'libudev-dev',
             'libpci-dev',
             'libiberty-dev',
+            'zlib1g-dev',
+            'libzstd-dev',
+            'liblz4-dev',
             'autoconf',
             'dwarves',
             'pahole',
@@ -768,15 +774,15 @@ class KernelManager:
                 [engine, "inspect", "--format", "{{ index .Config.Labels \"org.cachyos.builder.version\" }}", self.container_image_tag],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10
             )
-            if ver_res.returncode != 0 or ver_res.stdout.strip() != "2":
+            if ver_res.returncode != 0 or ver_res.stdout.strip() != "3":
                 self._verified_container_images.discard(self.container_image_tag)
                 return False
 
             check_pkg = self._run_host_subproc(
-                [engine, "run", "--rm", self.container_image_tag, "dpkg-query", "-W", "-f=${Status}\\n", "libdw-dev", "gawk", "file", "pkgconf"],
+                [engine, "run", "--rm", "--network=none", self.container_image_tag, "dpkg-query", "-W", "-f=${Status}\\n", "libdw-dev", "gawk", "file", "pkgconf", "ccache", "zlib1g-dev"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15
             )
-            if check_pkg.returncode == 0 and check_pkg.stdout.count("install ok installed") >= 4:
+            if check_pkg.returncode == 0 and check_pkg.stdout.count("install ok installed") >= 6:
                 self._verified_container_images.add(self.container_image_tag)
                 return True
             return False
@@ -827,17 +833,23 @@ class KernelManager:
             with open(containerfile_path, "w") as cf:
                 cf.write(f"""FROM {base_img}
 
-LABEL org.cachyos.builder.version="2"
+LABEL org.cachyos.builder.version="3"
 
 ENV DEBIAN_FRONTEND=noninteractive \\
-    HOME=/tmp
+    HOME=/tmp \\
+    LANG=C.UTF-8 \\
+    LC_ALL=C.UTF-8 \\
+    CCACHE_DIR=/ccache \\
+    CCACHE_MAXSIZE=8G
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
     build-essential \\
+    ccache \\
     bc \\
     bison \\
     flex \\
     gawk \\
+    gettext \\
     perl \\
     file \\
     pkgconf \\
@@ -851,6 +863,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     libyaml-dev \\
     libcap-dev \\
     libnuma-dev \\
+    zlib1g-dev \\
+    libzstd-dev \\
+    liblz4-dev \\
     autoconf \\
     dwarves \\
     pahole \\
@@ -883,15 +898,17 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     openssl \\
     linux-base \\
     initramfs-tools \\
+    && (command -v update-ccache-symlinks >/dev/null 2>&1 && update-ccache-symlinks || true) \\
     && rm -rf /var/lib/apt/lists/*
 
-ENV DEBFULLNAME="CachyOS Kernel Builder"
-ENV DEBEMAIL="builder@localhost"
+ENV PATH="/usr/lib/ccache:${{PATH}}" \\
+    DEBFULLNAME="CachyOS Kernel Builder" \\
+    DEBEMAIL="builder@localhost"
 
 WORKDIR /workspace
 """)
 
-        build_cmd = [engine, "build", "--build-arg", f"BASE_IMAGE={base_img}", "-t", self.container_image_tag, "-f", containerfile_path, os.path.dirname(containerfile_path)]
+        build_cmd = [engine, "build", "--network=host", "--build-arg", f"BASE_IMAGE={base_img}", "-t", self.container_image_tag, "-f", containerfile_path, os.path.dirname(containerfile_path)]
         self._run_cmd(build_cmd, progress_callback=progress_callback)
         if progress_callback:
             progress_callback(f"[✓] Successfully built container image: {self.container_image_tag}\n")
@@ -966,30 +983,38 @@ WORKDIR /workspace
                     if progress_callback:
                         progress_callback(f"[!] Warning: could not backup config: {e}")
 
-        # Clean the cachy-kernel-build folder with robust permission handling
+        # Clean the cachy-kernel-build folder (preserving persistent ccache/) with robust permission handling
         try:
-            for root, dirs, files in os.walk(self.download_dir, topdown=False):
-                for name in files:
-                    p = os.path.join(root, name)
+            for entry in os.listdir(self.download_dir):
+                if entry == "ccache":
+                    continue
+                entry_path = os.path.join(self.download_dir, entry)
+                if os.path.isdir(entry_path) and not os.path.islink(entry_path):
+                    for root, dirs, files in os.walk(entry_path, topdown=False):
+                        for name in files:
+                            p = os.path.join(root, name)
+                            try:
+                                os.chmod(p, stat.S_IWUSR | stat.S_IRUSR)
+                                os.unlink(p)
+                            except Exception:
+                                pass
+                        for name in dirs:
+                            p = os.path.join(root, name)
+                            try:
+                                os.chmod(p, stat.S_IWUSR | stat.S_IRUSR | stat.S_IXUSR)
+                                os.rmdir(p)
+                            except Exception:
+                                pass
+                    shutil.rmtree(entry_path, ignore_errors=True)
+                else:
                     try:
-                        os.chmod(p, stat.S_IWUSR | stat.S_IRUSR)
-                        os.unlink(p)
+                        os.chmod(entry_path, stat.S_IWUSR | stat.S_IRUSR)
+                        os.unlink(entry_path)
                     except Exception:
                         pass
-                for name in dirs:
-                    p = os.path.join(root, name)
-                    try:
-                        os.chmod(p, stat.S_IWUSR | stat.S_IRUSR | stat.S_IXUSR)
-                        os.rmdir(p)
-                    except Exception:
-                        pass
-            try:
-                os.rmdir(self.download_dir)
-            except Exception:
-                shutil.rmtree(self.download_dir, ignore_errors=True)
 
             if progress_callback:
-                progress_callback(f"[✓] Cleaned previous build artifacts from {self.download_dir}\n")
+                progress_callback(f"[✓] Cleaned previous build artifacts from {self.download_dir} (ccache preserved)\n")
         except Exception as e:
             if progress_callback:
                 progress_callback(f"[!] Warning: could not clean {self.download_dir}: {e}\n")
@@ -1234,6 +1259,7 @@ WORKDIR /workspace
         progress_callback=None,
         stage_callback=None,
         use_container=False,
+        container_native=False,
         optimize_for_system=None,
         use_localmodconfig=True,
         strip_debug_symbols=True,
@@ -1254,9 +1280,26 @@ WORKDIR /workspace
         cpu_governor='schedutil',
         numa=True,
         damon=True,
+        kernel_compression='zstd',
+        cpu_mitigations=True,
+        reuse_saved_config=True,
+        clean_after_build=True,
         threads=None
     ):
         """Prepares configuration and compiles the kernel into Debian packages."""
+        # Pre-flight disk space check (minimum 10 GB free in build workspace)
+        try:
+            usage = shutil.disk_usage(self.download_dir)
+            free_gb = usage.free / (1024 ** 3)
+            if free_gb < 10.0:
+                raise Exception(
+                    f"Insufficient free disk space in {self.download_dir} ({free_gb:.1f} GB free, at least 10 GB required)."
+                )
+            if free_gb < 15.0 and progress_callback:
+                progress_callback(f"[!] Low disk space warning: {free_gb:.1f} GB free in {self.download_dir} (15+ GB recommended).")
+        except OSError:
+            pass
+
         # Handle backwards compatibility for optimize_for_system flag
         if optimize_for_system is True:
             cpu_arch = 'native'
@@ -1294,15 +1337,17 @@ WORKDIR /workspace
         config_dst = os.path.join(kernel_dir, ".config")
 
         # Recover saved config if available, otherwise use running CachyOS kernel or downloaded official config.
-        # When building in container (Docker/Podman), always use the official CachyOS base config to build for ALL hardware.
+        # Standard universal container builds always use the official CachyOS base config for ALL hardware;
+        # experimental container_native builds can reuse the saved native hardware config.
+        allow_saved_cfg = reuse_saved_config and (not use_container or container_native)
         active_saved_cfg = self.saved_native_config_path if is_native else self.saved_config_path
         config_copied = False
-        if not use_container and os.path.exists(active_saved_cfg) and os.path.getsize(active_saved_cfg) > 1000:
+        if allow_saved_cfg and os.path.exists(active_saved_cfg) and os.path.getsize(active_saved_cfg) > 1000:
             if progress_callback:
                 progress_callback(f"[✓] Recovering previously saved kernel configuration from {active_saved_cfg}...")
             shutil.copy(active_saved_cfg, config_dst)
             config_copied = True
-        elif not use_container:
+        elif allow_saved_cfg:
             current_kernel = self.get_current_kernel_version()
             boot_cfg = f"/boot/config-{current_kernel}"
             if os.path.isfile(boot_cfg) and 'cachy' in current_kernel:
@@ -1456,16 +1501,24 @@ WORKDIR /workspace
             self.ensure_container_image(progress_callback=progress_callback)
             
             rel_kernel = os.path.relpath(kernel_dir, self.download_dir)
-            container_prefix = [engine, "run", "--rm"]
+            ccache_dir = os.path.join(self.download_dir, "ccache")
+            os.makedirs(ccache_dir, exist_ok=True)
+            container_prefix = [engine, "run", "--rm", "--network=none", "--security-opt", "label=disable"]
             if engine == "podman":
                 container_prefix += ["--userns=keep-id"]
             else:
                 container_prefix += ["-u", f"{os.getuid()}:{os.getgid()}"]
-            
+
             container_prefix += [
-                "-v", f"{self.download_dir}:/workspace:z",
+                "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=4g",
+                "-v", f"{self.download_dir}:/workspace",
+                "-v", f"{ccache_dir}:/ccache",
                 "-w", f"/workspace/{rel_kernel}",
                 "-e", "HOME=/tmp",
+                "-e", "LANG=C.UTF-8",
+                "-e", "LC_ALL=C.UTF-8",
+                "-e", "CCACHE_DIR=/ccache",
+                "-e", "CCACHE_MAXSIZE=8G",
                 "-e", "DEBFULLNAME=CachyOS Debian Builder",
                 "-e", "DEBEMAIL=builder@localhost",
                 "-e", "KBUILD_BUILD_USER=cachyos",
@@ -1478,8 +1531,10 @@ WORKDIR /workspace
 
         hw = self.detect_hardware()
 
-        # 5. Hardware Drivers: When compiling in Container (Docker/Podman), compile for ALL hardware (no container-specific driver trimming)
-        if use_container:
+        # 5. Hardware Drivers:
+        # Standard container builds compile for ALL hardware; experimental container_native builds
+        # snapshot host hardware & lsmod on the host and run localmodconfig inside the container.
+        if use_container and not container_native:
             if use_localmodconfig and progress_callback:
                 progress_callback("\n=======================================================")
                 progress_callback("[*] Container build detected (Docker/Podman):")
@@ -1487,6 +1542,11 @@ WORKDIR /workspace
                 progress_callback("    Hardware driver trimming ('make localmodconfig') is bypassed to ensure universal hardware compatibility.")
                 progress_callback("=======================================================\n")
             use_localmodconfig = False
+        elif use_container and container_native and progress_callback:
+            progress_callback("\n=======================================================")
+            progress_callback("[*] Experimental: Native Hardware Compilation in Container")
+            progress_callback("    Reading host hardware profile & module list without host compiler deps.")
+            progress_callback("=======================================================\n")
 
         if use_localmodconfig:
             if progress_callback:
@@ -1541,8 +1601,9 @@ WORKDIR /workspace
                 'nvme', 'nvme_core', 'ahci', 'libahci', 'sd_mod', 'usb_storage', 'uas',
                 'hid', 'usbhid', 'hid_generic', 'uhid', 'ext4', 'btrfs', 'vfat', 'fat',
                 'zram', 'zsmalloc',
-                # Snap, container & virtual filesystem baselines
-                'squashfs', 'loop', 'overlay', 'fuse'
+                # Snap, container, networking & virtual filesystem baselines
+                'squashfs', 'loop', 'overlay', 'fuse', 'tun',
+                'nls_cp437', 'nls_iso8859_1', 'nls_utf8'
             ]
             existing_mods = set()
             for line in lsmod_raw.splitlines()[1:]:
@@ -1596,6 +1657,10 @@ WORKDIR /workspace
             ('module', 'CONFIG_BTRFS_FS'),
             ('enable', 'CONFIG_VFAT_FS'),
             ('enable', 'CONFIG_FAT_FS'),
+            ('enable', 'CONFIG_NLS_CODEPAGE_437'),
+            ('enable', 'CONFIG_NLS_ISO8859_1'),
+            ('enable', 'CONFIG_NLS_UTF8'),
+            ('module', 'CONFIG_TUN'),
             ('module', 'CONFIG_EXFAT_FS'),
             ('module', 'CONFIG_NTFS3_FS'),
             # Snap & Container filesystems / block devices
@@ -1935,6 +2000,20 @@ WORKDIR /workspace
         else:
             safeties.append(('disable', 'CONFIG_DAMON'))
 
+        # Kernel Image Compression (zstd / lz4 / xz / gzip)
+        comp_map = {
+            'zstd': 'CONFIG_KERNEL_ZSTD',
+            'lz4': 'CONFIG_KERNEL_LZ4',
+            'xz': 'CONFIG_KERNEL_XZ',
+            'gzip': 'CONFIG_KERNEL_GZIP',
+        }
+        selected_comp = comp_map.get(kernel_compression, 'CONFIG_KERNEL_ZSTD')
+        for sym in comp_map.values():
+            safeties.append(('enable' if sym == selected_comp else 'disable', sym))
+
+        # CPU Vulnerability Mitigations
+        safeties.append(('enable' if cpu_mitigations else 'disable', 'CONFIG_CPU_MITIGATIONS'))
+
         # Manufacturer-specific ACPI modules
         mfg = hw['manufacturer'].lower()
         if 'lenovo' in mfg or 'thinkpad' in hw['product_name'].lower():
@@ -2000,6 +2079,16 @@ WORKDIR /workspace
             self._run_cmd(arch_cmd, cwd=kernel_dir, progress_callback=None, host_exec=False)
             if progress_callback:
                 progress_callback(f"[✓] CPU Architecture: Native (-march=native enabled, localversion=-cachyos-native-{os_suffix})")
+        elif cpu_arch == 'x86-64-v4':
+            self._run_cmd([
+                'bash', 'scripts/config',
+                '--enable', 'CONFIG_GENERIC_CPU',
+                '--disable', 'CONFIG_X86_NATIVE_CPU',
+                '--set-val', 'CONFIG_X86_64_VERSION', '4',
+                '--set-str', 'CONFIG_LOCALVERSION', f'-cachyos-v4-{os_suffix}'
+            ], cwd=kernel_dir, progress_callback=None, host_exec=False)
+            if progress_callback:
+                progress_callback(f"[✓] CPU Architecture: Generic x86-64-v4 (AVX-512, localversion=-cachyos-v4-{os_suffix})")
         elif cpu_arch == 'x86-64-v3':
             self._run_cmd([
                 'bash', 'scripts/config',
@@ -2092,9 +2181,22 @@ WORKDIR /workspace
                     pass
 
         # 11. Collect all generated deb packages and save to ~/kernel-build-deb/Linux-kernel-CachyOS-(version)-[native-]debian
-        output_dir = self.get_output_kernel_dir(is_native=is_native)
+        built_ver = None
+        dir_base = os.path.basename(os.path.normpath(kernel_dir))
+        m_ver = re.search(r"linux-(?:cachyos-)?([0-9]+\.[0-9]+[^\s/]*)", dir_base)
+        if m_ver:
+            built_ver = m_ver.group(1)
+        output_dir = self.get_output_kernel_dir(is_native=is_native, version=built_ver)
         os.makedirs(output_dir, exist_ok=True)
         self.last_output_dir = output_dir
+
+        # Preserve a copy of the final compiled .config alongside the output .deb packages
+        try:
+            if os.path.isfile(config_dst):
+                cfg_out_name = f"config-{built_ver}" if built_ver else "kernel.config"
+                shutil.copy2(config_dst, os.path.join(output_dir, cfg_out_name))
+        except Exception:
+            pass
 
         if progress_callback:
             progress_callback(f"\n[*] Collecting generated Debian packages into:\n    {output_dir}")
@@ -2131,8 +2233,8 @@ WORKDIR /workspace
         # Generate standalone install.sh script in the output directory
         install_script_path = os.path.join(output_dir, "install.sh")
         try:
-            ver = self.latest_version or "latest"
-            kernel_brand = f"Linux-kernel-CachyOS-{ver}-{'native-' if optimize_for_system else ''}debian"
+            ver = built_ver or self.latest_version or "latest"
+            kernel_brand = f"Linux-kernel-CachyOS-{ver}-{'native-' if is_native else ''}{os_suffix}"
             with open(install_script_path, "w") as sf:
                 sf.write(f"""#!/usr/bin/env bash
 # CachyOS Kernel Debian Package Installer
@@ -2157,14 +2259,13 @@ fi
 
 echo "Installing packages: ${{DEBS[@]}}"
 if command -v pkexec >/dev/null 2>&1; then
-    pkexec dpkg -i "${{DEBS[@]}}"
-    pkexec update-grub
+    pkexec sh -c 'dpkg -i "$@" && (command -v update-grub >/dev/null 2>&1 && update-grub || true)' -- "${{DEBS[@]}}"
 elif [ "$(id -u)" -eq 0 ]; then
     dpkg -i "${{DEBS[@]}}"
-    update-grub
+    command -v update-grub >/dev/null 2>&1 && update-grub || true
 else
     sudo dpkg -i "${{DEBS[@]}}"
-    sudo update-grub
+    command -v update-grub >/dev/null 2>&1 && sudo update-grub || true
 fi
 
 echo "=========================================================="
@@ -2180,6 +2281,51 @@ echo "=========================================================="
 
         if progress_callback:
             progress_callback(f"\n[✓] Compilation completed successfully! Saved {copied_count} artifact(s) to:\n    {output_dir}")
+
+        if clean_after_build and copied_count > 0:
+            self.cleanup_build_artifacts(output_dir=output_dir, progress_callback=progress_callback)
+
+    def cleanup_build_artifacts(self, output_dir=None, progress_callback=None) -> float:
+        """Removes temporary kernel source, object files, tarballs, and duplicate .debs after packaging,
+        preserving persistent ccache/ and copying build.log into output_dir."""
+        if not os.path.isdir(self.download_dir):
+            return 0.0
+
+        # Preserve build.log in output_dir if present
+        log_src = os.path.join(self.download_dir, "build.log")
+        if output_dir and os.path.isfile(log_src):
+            try:
+                shutil.copy2(log_src, os.path.join(output_dir, "build.log"))
+            except Exception:
+                pass
+
+        reclaimed_bytes = 0
+        for entry in os.listdir(self.download_dir):
+            if entry == "ccache":
+                continue
+            entry_path = os.path.join(self.download_dir, entry)
+            try:
+                if os.path.isdir(entry_path) and not os.path.islink(entry_path):
+                    for root, _dirs, files in os.walk(entry_path):
+                        for fn in files:
+                            try:
+                                reclaimed_bytes += os.path.getsize(os.path.join(root, fn))
+                            except OSError:
+                                pass
+                    shutil.rmtree(entry_path, ignore_errors=True)
+                else:
+                    try:
+                        reclaimed_bytes += os.path.getsize(entry_path)
+                    except OSError:
+                        pass
+                    os.unlink(entry_path)
+            except Exception:
+                pass
+
+        reclaimed_gb = reclaimed_bytes / (1024 ** 3)
+        if progress_callback:
+            progress_callback(f"[✓] Post-build cleanup complete: reclaimed {reclaimed_gb:.2f} GB (ccache preserved).")
+        return reclaimed_gb
 
     def get_kernel_version_from_deb(self, deb_path: str) -> str:
         """
@@ -2500,7 +2646,7 @@ echo "=========================================================="
             if log_callback:
                 log_callback(f"[*] Installing packages without signing via pkexec dpkg -i: {[os.path.basename(f) for f in deb_files]}")
 
-            cmd = ['pkexec', 'sh', '-c', 'dpkg -i "$@" && update-grub', '--'] + deb_files
+            cmd = ['pkexec', 'sh', '-c', 'dpkg -i "$@" && (command -v update-grub >/dev/null 2>&1 && update-grub || true)', '--'] + deb_files
             try:
                 self._run_cmd(cmd, cwd=target_dir, progress_callback=log_callback)
                 if log_callback:
