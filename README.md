@@ -1,5 +1,11 @@
 # Kernel Updater for CachyOS on Debian (Unofficial)
 
+<!-- gnome51-latest-release -->
+> **Latest Release (`v1.2.6` — GNOME 51 / Python 3.14):** Migrated to `org.gnome.Platform//51` with harmonized version metadata, updated Flatpak/Snapcraft packaging, and AppStream release notes.  
+> [GitHub Release](https) · [Snapcraft](//github.com/Antux912012/debian-cachy-os-kernel-updater/releases/tag/gnome51:https://snapcraft.io/cachy-deb-updater)
+<!-- /gnome51-latest-release -->
+
+
 An independent, community-driven **GTK4 / Libadwaita** application designed for Debian systems to check, download, compile, install, and rollback performance-optimized **CachyOS Linux Kernels**.
 
 > [!NOTE]
